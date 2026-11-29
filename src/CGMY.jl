@@ -8,7 +8,7 @@ struct CGMYParams{T}
     σ::T
     ω::T
     CGMYParams(C::T, G::T, M::T, Y::T) where {T} = new{T}(C, G, M, Y, zero(T), driftCorrection(C, G, M, Y))
-    CGMYParams(C::T, G::T, M::T, Y::T, σ::T) where {T} = new{T}(C, G, M, Y, σ, driftCorrection(C, G, M, Y))
+    CGMYParams(C::T, G::T, M::T, Y::T, σ::T) where {T} = new{T}(C, G, M, Y, σ, driftCorrection(C, G, M, Y) - σ^2 / 2) #martingale: φ(-i) = 1
 end
 
 asymptoticLogOrder(model::CGMYParams{T}) where {T} = model.Y
@@ -25,31 +25,50 @@ function computeTruncation(cf::CharFunc{CGMYParams{T1}}, τ::T, tol::T) where {T
 end
 
 DefaultCharFunc(params::CGMYParams{Float64}) = DefaultCharFunc{CGMYParams{Float64},Complex{Float64}}(params)
+DefaultCharFunc(params::CGMYParams{T}) where {T} = DefaultCharFunc{CGMYParams{T},Complex{T}}(params)
 
-@inline function evaluateCharFunc(p::CharFunc{CGMYParams{T},CR}, z::CT, τ::T)::CR where {T,CR,CT}
+@inline function evaluateCharFunc(p::CharFunc{CGMYParams{T},CR}, z::CT, τ::TT) where {T,CR,CT,TT}
     return exp(evaluateLogCharFunc(p, z, τ))
 end
 
 
-function evaluateLogCharFunc(cf::CharFunc{CGMYParams{T},CR}, z::CT, τ::T)::CR where {T,CR,CT}
+function evaluateLogCharFunc(cf::CharFunc{CGMYParams{T},CR}, z::CT, τ::TT) where {T,CR,CT,TT}
     p = model(cf)
     σ = p.σ
     cc1 = oneim(cf)
     iz = cc1 * z
     q = p.ω
-    return iz * q * τ - (z * σ)^2 * τ / 2 + p.C * τ * gamma(-p.Y) * ((p.M - iz)^p.Y - p.M^p.Y + (p.G + iz)^p.Y - p.G^p.Y)
+    return iz * q * τ - (z * σ)^2 * τ / 2 + p.C * τ * gammaBracket(p.Y, p.M - iz, p.M, p.G + iz, p.G)
 end
 
-function computeCumulants(cf::CharFunc{CGMYParams{T},CR}, τ::T) where {T,CR}
+function computeCumulants(cf::CharFunc{CGMYParams{T},CR}, τ::TT) where {T,CR,TT}
     return computeCumulants(model(cf), τ)
 end
 
-function computeCumulants(p::CGMYParams{T}, τ::T) where {T}
-    c1 = p.C * τ * gamma(1 - p.Y) * (p.M^(p.Y - 1) - p.G^(p.Y - 1)) 
+function computeCumulants(p::CGMYParams{T}, τ::TT) where {T,TT}
+    ε = p.Y - 1 #Γ(1-Y)(M^(Y-1) - G^(Y-1)) = -Γ(2-Y)(M^ε - G^ε)/ε, without the cancellation at Y = 1
+    c1 = p.ω * τ - p.C * τ * gamma(2 - p.Y) * (expm1Ratio(ε, log(p.M)) - expm1Ratio(ε, log(p.G)))
     c2 = p.σ^2 * τ + p.C * τ * gamma(2 - p.Y) * (p.M^(p.Y - 2) + p.G^(p.Y - 2))
     c4 = p.C * τ * gamma(4 - p.Y) * (p.M^(p.Y - 4) + p.G^(p.Y - 4))
     return c1, c2, c4
 end
 
 driftCorrection(p::CGMYParams{T}) where {T} = driftCorrection(p.C, p.G, p.M, p.Y)
-driftCorrection(C::T, G::T, M::T, Y::T) where {T} = -C * gamma(-Y) * ((M - one(T))^Y - M^(Y) + (G + one(T))^Y - G^Y)
+driftCorrection(C::T, G::T, M::T, Y::T) where {T} = -C * gammaBracket(Y, M - one(T), M, G + one(T), G)
+
+#expm1(εL)/ε, by its series for small εL (exact at ε = 0, and with the derivatives towards ε, e.g. dual numbers)
+@inline function expm1Ratio(ε, L)
+    x = ε * L
+    if abs(ForwardDiff.value(real(x))) + abs(ForwardDiff.value(imag(x))) < 1e-4
+        return L * (1 + x / 2 * (1 + x / 3 * (1 + x / 4 * (1 + x / 5))))
+    end
+    return expm1(x) / ε
+end
+#Γ(-Y) (a^Y - b^Y + c^Y - d^Y) for a - b + c - d = 0. Γ(-Y) = Γ(2-Y)/(Y(Y-1)) has a pole at Y = 1 where the bracket vanishes:
+#with ε = Y - 1, x^Y = x + x expm1(ε log x), the bracket is ε Σ ± x expm1(ε log x)/ε, evaluated without cancellation
+#(the direct formula loses about 1e-8 in log φ at Y = 1 ± 1e-5 and fails at Y = 1).
+@inline function gammaBracket(Y, a, b, c, d)
+    ε = Y - 1
+    s = a * expm1Ratio(ε, log(a)) - b * expm1Ratio(ε, log(b)) + c * expm1Ratio(ε, log(c)) - d * expm1Ratio(ε, log(d))
+    return gamma(2 - Y) / Y * s
+end

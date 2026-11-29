@@ -44,7 +44,7 @@ end
 @inline function computeControlVariance(
     cf::CharFunc{HestonTSParams{T1,T2}},
     τ::T, kind::FullControlVariance
-)::T where {T,T1,T2}
+) where {T,T1,T2}
     p = model(cf)
     averageParams = average(p, τ)
     ektm = 1 - exp(-averageParams.κ * τ)
@@ -63,18 +63,18 @@ function average(p::HestonTSParams{T1,T2},τ::T) where {T1,T2,T}
     return HestonParams(p.v0, κ, θ, ρ, σ)
 end
 
-cinf(params::HestonTSParams{T}, τ::T) where {T} = cinf(average(params, τ),τ)
+cinf(params::HestonTSParams{T}, τ::TT) where {T,TT} = cinf(average(params, τ),τ)
 
 
 function evaluateLogCharFunc(
 	cf::CharFunc{HestonTSParams{T, TT}, CR},
 	z::CT,
-	τ::T,
-) where {T, TT, CR, CT}
+	τ::TX,
+) where {T, TT, CR, CT, TX}
 	#recursive procedure based on C and D.
-	D = zero(z)
-	C = zero(z)
 	p = model(cf)
+	D = zero(z * p.v0)
+	C = zero(z * p.v0)
 	n = length(p.startTime)
     t1 = τ
 	for i ∈ n:-1:1
@@ -96,8 +96,8 @@ function evaluateCD(
 	z::CT,
 	C0::CR,
 	D0::CR,
-	τ::T,
-) where {T, CT,CR}
+	τ::TX,
+) where {T, CT, CR, TX}
 	κ = p.κ
 	θ = p.θ
 	ρ = p.ρ

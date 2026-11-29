@@ -44,11 +44,11 @@ PadeCharFunc(model::RoughHestonParams{T}) where {T} = PadeCharFunc{Complex{T}}(m
 
 @inline model(cf::PadeCharFunc) = cf.model
 
-@inline function evaluateCharFunc(p::CharFunc{RoughHestonParams{T},CR}, z::CT, τ::T) where {T,CR,CT}
+@inline function evaluateCharFunc(p::CharFunc{RoughHestonParams{T},CR}, z::CT, τ::TT) where {T,CR,CT,TT}
     return exp(evaluateLogCharFunc(p, z, τ))
 end
 
-function evaluateLogCharFunc(p::PadeCharFunc{RoughHestonParams{T},CR,3}, z::CT, τ::T) where {T,CR,CT}
+function evaluateLogCharFunc(p::PadeCharFunc{RoughHestonParams{T},CR,3}, z::CT, τ::TT) where {T,CR,CT,TT}
     #integrate pade33.
     #φ(0) = φ(-i) = 1 (martingale): the Padé coefficients are 0/0 there
     if abs(z * (z + 1im)) < sqrt(eps(T))
@@ -61,7 +61,7 @@ function evaluateLogCharFunc(p::PadeCharFunc{RoughHestonParams{T},CR,3}, z::CT, 
         pade(p, z, x)[2] * params.varianceCurve(τ - u)
     end
 
-    return integrateRule(p.q, integrand, zero(T), τ)
+    return integrateRule(p.q, integrand, zero(τ), τ)
 end
 
 function pade(p::PadeCharFunc{RoughHestonParams{T},CR,3}, a, x) where {T,CR}
@@ -110,9 +110,10 @@ struct AdamsWeights{T}
 end
 function AdamsWeights(α::T, n::Int) where {T}
     g1, g2 = gamma(α + 1), gamma(α + 2)
+    pw(x, e) = iszero(x) ? zero(e) : x^e #0^e has NaN derivatives with respect to a dual exponent e
     a0 = [(k^(α + 1) - (k - α) * (k + 1)^α) / g2 for k = 1:n-1]
-    aj = [((q + 2)^(α + 1) + q^(α + 1) - 2 * (q + 1)^(α + 1)) / g2 for q = 0:n-1]
-    bj = [((r + 1)^α - r^α) / g1 for r = 0:n]
+    aj = [((q + 2)^(α + 1) + pw(q, α + 1) - 2 * (q + 1)^(α + 1)) / g2 for q = 0:n-1]
+    bj = [((r + 1)^α - pw(r, α)) / g1 for r = 0:n]
     return AdamsWeights{T}(n, a0, aj, bj)
 end
 
@@ -144,7 +145,7 @@ RoughHestonCVCharFunc(delegate::Union{AdamsCharFunc{RoughHestonParams{T},CR},Pad
 
 
 
-function evaluateLogCharFunc(p::AdamsCharFunc{RoughHestonParams{T},CR}, z::CT, τ::T) where {T,CR,CT}
+function evaluateLogCharFunc(p::AdamsCharFunc{RoughHestonParams{T},CR}, z::CT, τ::TT) where {T,CR,CT,TT}
     #φ(0) = φ(-i) = 1 (martingale)
     if abs(z * (z + 1im)) < sqrt(eps(T))
         return zero(typeof(z * one(T)))

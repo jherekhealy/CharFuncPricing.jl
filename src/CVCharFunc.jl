@@ -8,6 +8,16 @@ inverseTransform(::ALTransformation, x::T) where {T} = (x - 1) / (x + 1)
 transformDerivative(::ALTransformation, z::T) where {T} = 2 / (1 - z)^2
 interval(::ALTransformation, ::Type{T}) where {T} = (-one(T), one(T))
 isinfTransform(::ALTransformation, z::T) where {T} = z == one(T)
+#u = s (1+z)/(1-z): the map of Andersen and Lake with the point u = s at the middle z = 0. A scale of the order of
+#1/√(total variance) follows the width of the Lewis integrand, which grows at short maturities.
+struct ScaledALTransformation{T} <: AbstractTransformation
+	s::T
+end
+transform(t::ScaledALTransformation, z) = t.s * (1 + z) / (1 - z)
+inverseTransform(t::ScaledALTransformation, x) = (x - t.s) / (x + t.s)
+transformDerivative(t::ScaledALTransformation, z) = 2 * t.s / (1 - z)^2
+interval(::ScaledALTransformation, ::Type{T}) where {T} = (-one(T), one(T))
+isinfTransform(::ScaledALTransformation, z::T) where {T} = z == one(T)
 struct LogTransformation{T} <: AbstractTransformation
 	c∞::T
 end
@@ -73,7 +83,7 @@ end
 function evaluateCharFunc(
 	p::CVCharFunc{MAINT, CONTROLT, CR},
 	z::CT,
-	τ::T) where {T, CR, CT, MAINT, CONTROLT}
+	τ::TTIME) where {TTIME, CR, CT, MAINT, CONTROLT}
 	phi = evaluateCharFunc(p.main, z, τ)
 	phiB = evaluateCharFunc(p.control, z, τ)
 	return phi - phiB
@@ -82,8 +92,8 @@ end
 function evaluateCharFuncAndDerivative(
 	p::CVCharFunc{MAINT, CONTROLT, CR},
 	z::CT,
-	τ::T,
-)::Tuple{CR, CR} where {T, CR, CT, MAINT, CONTROLT}
+	τ::TTIME,
+)::Tuple{CR, CR} where {TTIME, CR, CT, MAINT, CONTROLT}
 	phi, phi_d = evaluateCharFuncAndDerivative(p.main, z, τ)
 	phiB, phiB_d = evaluateCharFuncAndDerivative(p.control, z, τ)
 	return (phi - phiB, phi_d - phiB_d)
@@ -96,15 +106,15 @@ DefaultCharFunc(params::BlackParams{T}) where {T} = DefaultCharFunc{BlackParams{
 function evaluateLogCharFunc(
 	p::CVCharFunc{MAINT, CONTROLT, CR},
 	z::CT,
-	τ::T) where {T, CR, CT, MAINT, CONTROLT}
+	τ::TTIME) where {TTIME, CR, CT, MAINT, CONTROLT}
 	return log(evaluateCharFunc(p, z, τ))
 end
 
 function evaluateLogCharFunc(
 	cf::CharFunc{BlackParams{T}, CR},
 	z::CT,
-	τ::T,
-) where {T, CR, CT}
+	τ::TTIME,
+) where {T, CR, CT, TTIME}
 	cc1 = oneim(cf)
 	p = cf.model
 	return -p.σ^2 * τ / 2 * z * (z + cc1)
@@ -113,8 +123,8 @@ end
 function evaluateLogCharFuncAndDerivative(
 	cf::CharFunc{BlackParams{T}, CR},
 	z::CT,
-	τ::T,
-)::Tuple{CR, CR} where {T, CR, CT}
+	τ::TTIME,
+)::Tuple{CR, CR} where {T, CR, CT, TTIME}
 	cc1 = oneim(cf)
 	p = cf.model
 	phi = -p.σ^2 * τ / 2 * z * (z + cc1)
@@ -127,7 +137,7 @@ end
 function computeControlVariance(
 	cf::CharFunc,
 	τ::T, ::JoshiYangControlVariance,
-)::T where {T}
+) where {T}
 	phid0 = imag(derivative(u -> evaluateCharFunc(cf, u - 1im, τ), eps(T))) #ForwardDiff at zero(T)wrong due to ifelse in charfunc eval
 	#println("phi'(-i)=", phid0)
 	return 2phid0 / τ
@@ -136,7 +146,7 @@ end
 function computeControlVariance(
 	cf::CharFunc,
 	τ::T, ::AttariControlVariance,
-)::T where {T}
+) where {T}
 	phid0 = -imag(derivative(u -> evaluateCharFunc(cf, u, τ), eps(T))) #ForwardDiff at zero(T)wrong due to ifelse in charfunc eval
 	return 2phid0 / τ
 end
@@ -159,11 +169,23 @@ end
 #Call or put price from the Lewis integral I = ∫_0^∞ Re[exp(-iu log(K/F)) φ(u - i/2)]/(u² + 1/4) du,
 #where φ may include a Black-Scholes control variate of variance vControl (zero when there is none).
 function lewisPrice(isCall::Bool, integral, strike, forward, τ, discountDf, vControl, piValue)
-    callPrice = -discountDf * sqrt(strike * forward) / piValue * integral
+    correction = -discountDf * sqrt(strike * forward) / piValue * integral
     if vControl != 0
-        callPrice += blackScholes(true, strike, forward, vControl * τ, discountDf)
+        blackPrice = blackScholes(isCall, strike, forward, vControl * τ, discountDf)
+        return blackPrice + correction
     else
-        callPrice += discountDf * forward
+        callPrice = correction + discountDf * forward
+        return isCall ? callPrice : callPrice - (forward - strike) * discountDf
     end
-    return isCall ? callPrice : callPrice - (forward - strike) * discountDf
+end
+
+struct CharFuncDerivativeTag end
+#log φ(z) and its derivative with respect to the real part of z, by one forward differentiation along the real axis (φ is analytic).
+#Fallback for the models without an explicit derivative (the Flinn quadrature needs it). The parameters may themselves be dual numbers.
+function evaluateLogCharFuncAndDerivative(p::CharFunc{MT,CR}, z, τ) where {MT,CR}
+    V = promote_type(typeof(real(z)), typeof(real(zero(CR)))) #nest inside the dual numbers of the parameters, if any
+    TAG = typeof(ForwardDiff.Tag(CharFuncDerivativeTag(), V))
+    r = evaluateLogCharFunc(p, V(real(z)) + ForwardDiff.Dual{TAG}(zero(V), one(V)) + oneim(p) * V(imag(z)), τ)
+    return complex(ForwardDiff.value(TAG, real(r)), ForwardDiff.value(TAG, imag(r))),
+        complex(ForwardDiff.partials(TAG, real(r), 1), ForwardDiff.partials(TAG, imag(r), 1))
 end

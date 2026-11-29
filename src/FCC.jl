@@ -6,15 +6,15 @@ export FCCCharFuncPricer
 #for each strike, the oscillatory factor exp(-i u log(K/F)) is integrated exactly against the interpolants (Filon).
 #With hp=true, a panel which is not resolved at degree N is first tried at degree 2N (the Clenshaw-Curtis points are
 #nested, only N new evaluations are needed) before being bisected.
-struct FCCCharFuncPricer{T,CR}
+struct FCCCharFuncPricer{T,CR,VC,PI}
     τ::T
     b::T
     centers::Vector{T}
     halfWidths::Vector{T}
     coeffs::Vector{Vector{CR}} #Chebyshev coefficients of each panel
     level::Vector{Int} #1 for degree N, 2 for degree 2N
-    vControl::T
-    pi::T
+    vControl::VC
+    pi::PI
     xGL::Vector{Vector{T}} #Gauss-Legendre nodes of each level, for panels where the oscillation is weak
     wvGL::Vector{Vector{CR}} #Gauss-Legendre weights times the interpolant values at the nodes, for each panel
 end
@@ -32,15 +32,20 @@ function FCCCharFuncPricer(
     maxEvaluations::Int=100_000,
 ) where {MAINT,CR,T}
     iPure = oneim(p)
+    #the amplitude and the magnitude used for the truncation: with a control variate, the difference of the two characteristic
+    #functions may be negligible on [0, u] (short maturity, small vol of vol) while it is not further out
     gRaw = function (u)
-        evaluateCharFunc(p, u - iPure / 2, τ) / (u^2 + one(T) / 4)
+        v, mag = fccParts(p, u - iPure / 2, τ)
+        d = u^2 + one(T) / 4
+        (v / d, T(ForwardDiff.value(mag)) / d)
     end
-    VT = typeof(gRaw(zero(T)))
+    VT = typeof(gRaw(zero(T))[1])
     #panel endpoints and midpoints are shared between panels (and with the truncation search)
-    cache = Dict{T,VT}()
-    g(u) = get!(() -> gRaw(u), cache, u)
+    cache = Dict{T,Tuple{VT,T}}()
+    g(u) = get!(() -> gRaw(u), cache, u)[1]
+    gmag(u) = get!(() -> gRaw(u), cache, u)[2]
     if b == zero(T)
-        b = fccTruncation(g, qTol)
+        b = fccTruncation(gmag, qTol)
     end
     rule = fccRule(T, N)
     tNodes, tNodes2, C1, C2 = rule.tNodes, rule.tNodes2, rule.C1, rule.C2
@@ -50,10 +55,13 @@ function FCCCharFuncPricer(
     halfWidths = T[]
     coeffList = Vector{Vector{VT}}()
     levels = Int[]
-    #resolved when the Chebyshev tail is below the tolerance or at the level of the round-off in the values
-    isResolved(coeff, values, h) = begin
+    #resolved when the Chebyshev tail is below the tolerance or at the level of the round-off in the values.
+    #The round-off level is the one of the characteristic functions, not of a difference (control variate), which may be much
+    #smaller. As |φ(u - i/2)| <= φ(-i/2) = E[(F_T/F)^(1/2)] <= 1 for any model, 1/(u² + 1/4) bounds the magnitude of the terms
+    #of any such difference, even when it is not known to be one; this floor adds at most O(n ε) to the integral.
+    isResolved(coeff, nodesU, h) = begin
         tail = abs(coeff[end]) + abs(coeff[end-1])
-        tail <= qTol / b || tail <= 64 * length(coeff) * eps(T) * maximum(abs, values)
+        tail <= qTol / b || tail <= 64 * length(coeff) * eps(T) * maximum(u -> max(gmag(u), 1 / (u^2 + one(T) / 4)), nodesU)
     end
     #depth-first bisection, panels are accepted from left to right
     bp = if dyadic
@@ -66,28 +74,32 @@ function FCCCharFuncPricer(
         (a1, b1, depth) = pop!(stack)
         c = (a1 + b1) / 2
         h = (b1 - a1) / 2
-        values = [g(node(a1, b1, c, h, tNodes[j+1], j, N)) for j = 0:N]
+        nodesU = [node(a1, b1, c, h, tNodes[j+1], j, N) for j = 0:N]
+        values = [g(u) for u in nodesU]
         if !all(isfinite, values)
             throw(DomainError(b1, string("the characteristic function is not finite on [", a1, ", ", b1, "], use a smaller truncation b")))
         end
         coeff = C1 * values
         level = 1
-        resolved = isResolved(coeff, values, h)
+        resolved = isResolved(coeff, nodesU, h)
         if !resolved && hp
             values2 = Vector{VT}(undef, 2N + 1)
             values2[1:2:end] = values
+            nodesU2 = similar(nodesU, 2N + 1)
+            nodesU2[1:2:end] = nodesU
             for j = 2:2:2N
-                values2[j] = g(node(a1, b1, c, h, tNodes2[j], j - 1, 2N))
+                nodesU2[j] = node(a1, b1, c, h, tNodes2[j], j - 1, 2N)
+                values2[j] = g(nodesU2[j])
             end
             if !all(isfinite, values2)
                 throw(DomainError(b1, string("the characteristic function is not finite on [", a1, ", ", b1, "], use a smaller truncation b")))
             end
             coeff = C2 * values2
             level = 2
-            resolved = isResolved(coeff, values2, h)
+            resolved = isResolved(coeff, nodesU2, h)
         end
         if !resolved && length(cache) >= maxEvaluations
-            @warn "FCC: maximum number of evaluations reached, the tolerance may not be met" maxEvaluations
+            @warn "FCC: maximum number of evaluations reached, the tolerance may not be met" maxEvaluations maxlog = 1
             resolved = true
         end
         if resolved || depth >= maxDepth
@@ -101,7 +113,7 @@ function FCCCharFuncPricer(
         end
     end
     wvGL = [rule.wtGL[l] * coeff for (coeff, l) in zip(coeffList, levels)]
-    return FCCCharFuncPricer{T,VT}(τ, b, centers, halfWidths, coeffList, levels, T(getControlVariance(p)), const_pi(p), rule.xGL, wvGL)
+    return FCCCharFuncPricer{T,VT,typeof(getControlVariance(p)),typeof(const_pi(p))}(τ, b, centers, halfWidths, coeffList, levels, getControlVariance(p), const_pi(p), rule.xGL, wvGL)
 end
 
 Base.broadcastable(p::FCCCharFuncPricer) = Ref(p)
@@ -116,7 +128,8 @@ function fccRule(::Type{T}, N::Int) where {T}
             xGL = Vector{Vector{T}}(undef, 2)
             wtGL = Vector{Matrix{T}}(undef, 2)
             for (l, n) in enumerate((N, 2N))
-                x, w = gausslegendre(2n + 16)
+                #exact enough for the product of a degree n interpolant with exp(iκt), |κ| < n; even number of symmetric nodes
+                x, w = gausslegendre(n + 8)
                 xGL[l] = T.(x)
                 wtGL[l] = T.(w) .* [cos(k * acos(xi)) for xi in xGL[l], k = 0:n]
             end
@@ -127,8 +140,10 @@ function fccRule(::Type{T}, N::Int) where {T}
 end
 
 #power of two b beyond which the integrand tail is negligible (checked on two consecutive points, as the integrand may oscillate).
+#The tail must also be non-increasing: a characteristic function which behaves like a difference φ - φ_B (control variate,
+#possibly wrapped) is small near the origin and grows like u² before it decays.
 #Stops at the last point where the integrand is finite (e.g. explicit numerical schemes for the characteristic function).
-function fccTruncation(g, tol::T) where {T}
+function fccTruncation(g, tol::T) where {T} #g: magnitude of the amplitude
     b = one(T)
     while b < T(1e8)
         g1, g2 = g(b), g(2b)
@@ -136,7 +151,7 @@ function fccTruncation(g, tol::T) where {T}
             @warn "FCC: the characteristic function is not finite beyond u = $b, truncating there"
             return b
         end
-        if abs(g1) * b <= tol && abs(g2) * 2b <= tol
+        if abs(g1) * b <= tol && abs(g2) * 2b <= tol && abs(g2) * 2 <= abs(g1)
             break
         end
         b *= 2
@@ -175,25 +190,26 @@ function chebOscillatoryMoments!(M::AbstractVector, κ::T) where {T}
 end
 
 function priceEuropean(
-    p::FCCCharFuncPricer{T,CR},
+    p::FCCCharFuncPricer{T,CR,VC,PI},
     isCall::Bool,
     strike::T,
     forward::T,
     τ::T,
     discountDf::T,
-) where {T,CR}
+) where {T,CR,VC,PI}
     if τ != p.τ
         throw(DomainError(τ, string("maturity is different from pricer maturity ", p.τ)))
     end
     ω = log(strike / forward)
-    M = zeros(Complex{T}, maximum(length, p.coeffs))
-    integral = zero(T)
+    R = typeof(real(zero(CR)))
+    M = zeros(Complex{R}, maximum(length, p.coeffs))
+    integral = zero(R)
     @inbounds for i = eachindex(p.centers)
         h = p.halfWidths[i]
         κ = -ω * h
         coeff = p.coeffs[i]
         n = length(coeff) - 1
-        s = zero(Complex{T})
+        s = zero(Complex{R})
         if abs(κ) >= n
             Mi = view(M, 1:n+1)
             chebOscillatoryMoments!(Mi, κ)
@@ -204,11 +220,20 @@ function priceEuropean(
             #weak oscillation: Gauss-Legendre on the interpolant
             x = p.xGL[p.level[i]]
             wv = p.wvGL[i]
-            for j = eachindex(x)
-                s += wv[j] * cis(κ * x[j])
+            m = length(x)
+            for j = 1:m÷2 #x[m+1-j] = -x[j]
+                e = cis(κ * x[j])
+                s += wv[j] * e + wv[m+1-j] * conj(e)
             end
         end
         integral += real(h * cis(-ω * p.centers[i]) * s)
     end
     return lewisPrice(isCall, integral, strike, forward, p.τ, discountDf, p.vControl, p.pi)
+end
+
+#value of the characteristic function and a magnitude for the truncation tests
+@inline fccParts(p::CharFunc, z, τ) = (v = evaluateCharFunc(p, z, τ); (v, abs(v)))
+@inline function fccParts(p::CVCharFunc, z, τ)
+    m, c = evaluateCharFunc(p.main, z, τ), evaluateCharFunc(p.control, z, τ)
+    return (m - c, abs(m) + abs(c))
 end

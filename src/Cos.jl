@@ -1,12 +1,12 @@
 export CosCharFuncPricer, makeCosCharFuncPricer, priceEuropean, priceDigital
 
-struct CosCharFuncPricer{T}
+struct CosCharFuncPricer{T,A,B,U,P,PI}
     τ::T
-    a::T
-    b::T
-    uk::Array{T,1}
-    phi::Array{T,1}
-    pi::T
+    a::A
+    b::B
+    uk::Array{U,1}
+    phi::Array{P,1}
+    pi::PI
 end
 
 #Gero Junike
@@ -31,8 +31,8 @@ end
 function computeM(
     cf::CharFunc{MAINT,CR},
     τ::T,
-    l::T,
-    mu::T;
+    l,
+    mu;
     s=20, #number of derivatives to determine the number of terms
     relStrike=1.0,
     tol::T=1e-6,
@@ -43,9 +43,9 @@ function computeM(
     end
     return if s <= 0
         c0 = cinf(model(cf), τ)
-        lWinv = Float64(c0 / (tol^(3 / 2) * l))
+        lWinv = Float64(ForwardDiff.value(c0 / (tol^(3 / 2) * l)))
         lW = lambertW(lWinv)
-        m = ceil(Int, lW / Float64(c0) / Base.pi * Float64(2l))
+        m = ceil(Int, lW / Float64(ForwardDiff.value(c0)) / Base.pi * Float64(ForwardDiff.value(2l)))
         max(64, m)
     else
         # deResult = quadde(integrand, -Inf, Inf) #slow, gausshermite on 32 point does not work 
@@ -62,7 +62,7 @@ function computeM(
         # boundDeriv = 2*(z[2]-z[1])*sum(@.(abs(phiz .* exp(-1im*mu*z))*abs(z)^(s + 1)))/(2*pi)
         #println("mu ",mu,"phi4 ",phi4, " mu_n ",mu_n, " l ",l," res ",boundDeriv)
         tmp = 2^(s + 5 / 2) * boundDeriv * l^(s + 2) * 12 * relStrike
-        ceil(Int, (tmp / (s * pi^(s + 1) * tol))^(1 / s)) #Number of terms, Junike (2024, Sec. 6.1) 
+        ceil(Int, ForwardDiff.value((tmp / (s * pi^(s + 1) * tol))^(1 / s))) #Number of terms, Junike (2024, Sec. 6.1) 
     end
 end
 
@@ -161,9 +161,9 @@ function makeCosCharFuncPricer(
     a = c1 - l * sqrt(abs(c2))
     b = c1 + l * sqrt(abs(c2))
     c0 = cinf(model(cf), τ)
-    lWinv = Float64(2 * c0 / (tol * (b - a)))
+    lWinv = Float64(ForwardDiff.value(2 * c0 / (tol * (b - a))))
     lW = lambertW(lWinv)
-    m = ceil(Int, lW / Float64(c0) / Base.pi * Float64(b - a))
+    m = ceil(Int, lW / Float64(ForwardDiff.value(c0)) / Base.pi * Float64(ForwardDiff.value(b - a)))
     m = max(32, m)
     # println("a ",a," b ",b, " m ",m, " lwi ",lWinv, " c0 ",c0)
     piHigh = const_pi(cf)
@@ -228,12 +228,13 @@ end
 function priceEuropean(
     p::CosCVCharFuncPricer{COSPRICER,T},
     isCall::Bool,
-    strike::T,
-    forward::T,
-    τ::T,
-    discountDf::T,
-) where {COSPRICER,T}
-    price = priceEuropean(p.pricer, isCall, strike, forward, τ, discountDf)
+    strike::TX,
+    forward::TX,
+    τ::TX,
+    discountDf::TX,
+) where {COSPRICER,T,TX}
+    #the difference of the Heston and Black densities has zero mean: its call and put prices are equal, no parity term
+    price = priceEuropean(p.pricer, false, strike, forward, τ, discountDf)
     blackPrice = blackScholes(isCall, strike, forward, p.blackVariance * τ, discountDf)
     return price + blackPrice
 end

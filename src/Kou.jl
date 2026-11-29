@@ -29,7 +29,9 @@ end
 const KouJumps{T} = Union{KouParams{T},HestonKouParams{T}}
 
 DefaultCharFunc(params::KouParams{Float64}) = DefaultCharFunc{KouParams{Float64},Complex{Float64}}(params)
+DefaultCharFunc(params::KouParams{T}) where {T} = DefaultCharFunc{KouParams{T},Complex{T}}(params)
 DefaultCharFunc(params::HestonKouParams{Float64}) = DefaultCharFunc{HestonKouParams{Float64},Complex{Float64}}(params)
+DefaultCharFunc(params::HestonKouParams{T}) where {T} = DefaultCharFunc{HestonKouParams{T},Complex{T}}(params)
 
 #E[exp(iz J)] - 1 - iz (E[exp(J)] - 1): the compensated jump exponent per unit of intensity
 @inline function kouJumpExponent(p::KouJumps, iz)
@@ -38,20 +40,20 @@ DefaultCharFunc(params::HestonKouParams{Float64}) = DefaultCharFunc{HestonKouPar
     return p.pUp * p.η1 / (p.η1 - iz) + q * p.η2 / (p.η2 + iz) - 1 - iz * ζ
 end
 
-function evaluateLogCharFunc(cf::CharFunc{KouParams{T},CR}, z::CT, τ::T) where {T,CR,CT}
+function evaluateLogCharFunc(cf::CharFunc{KouParams{T},CR}, z::CT, τ::TT) where {T,CR,CT,TT}
     p = model(cf)
     iz = oneim(cf) * z
     return τ * (p.σ^2 * iz * (iz - 1) / 2 + p.λ * kouJumpExponent(p, iz))
 end
 
-function evaluateLogCharFunc(cf::CharFunc{HestonKouParams{T},CR}, z::CT, τ::T) where {T,CR,CT}
+function evaluateLogCharFunc(cf::CharFunc{HestonKouParams{T},CR}, z::CT, τ::TT) where {T,CR,CT,TT}
     p = model(cf)
     iz = oneim(cf) * z
     return evaluateLogCharFunc(DefaultCharFunc{HestonParams{T},CR}(p.heston), z, τ) + τ * p.λ * kouJumpExponent(p, iz)
 end
 
 #cumulants c1, c2, c4 of the compensated jumps over τ, from the moments E[Jⁿ] = n! (pUp/η₁ⁿ + (-1)ⁿ (1-pUp)/η₂ⁿ)
-function kouJumpCumulants(p::KouJumps{T}, τ::T) where {T}
+function kouJumpCumulants(p::KouJumps{T}, τ::TT) where {T,TT}
     q = 1 - p.pUp
     ζ = p.pUp * p.η1 / (p.η1 - 1) + q * p.η2 / (p.η2 + 1) - 1
     m1 = p.pUp / p.η1 - q / p.η2
@@ -60,14 +62,14 @@ function kouJumpCumulants(p::KouJumps{T}, τ::T) where {T}
     return p.λ * τ * (m1 - ζ), p.λ * τ * m2, p.λ * τ * m4
 end
 
-computeCumulants(cf::CharFunc{KouParams{T},CR}, τ::T) where {T,CR} = computeCumulants(model(cf), τ)
-function computeCumulants(p::KouParams{T}, τ::T) where {T}
+computeCumulants(cf::CharFunc{KouParams{T},CR}, τ::TT) where {T,CR,TT} = computeCumulants(model(cf), τ)
+function computeCumulants(p::KouParams{T}, τ::TT) where {T,TT}
     j1, j2, j4 = kouJumpCumulants(p, τ)
     return j1 - p.σ^2 * τ / 2, j2 + p.σ^2 * τ, j4
 end
 
-computeCumulants(cf::CharFunc{HestonKouParams{T},CR}, τ::T) where {T,CR} = computeCumulants(model(cf), τ)
-function computeCumulants(p::HestonKouParams{T}, τ::T) where {T}
+computeCumulants(cf::CharFunc{HestonKouParams{T},CR}, τ::TT) where {T,CR,TT} = computeCumulants(model(cf), τ)
+function computeCumulants(p::HestonKouParams{T}, τ::TT) where {T,TT}
     h1, h2, h4 = computeCumulants(p.heston, τ)
     j1, j2, j4 = kouJumpCumulants(p, τ)
     return h1 + j1, h2 + j2, h4 + j4
@@ -84,3 +86,6 @@ computeTruncation(cf::CharFunc{HestonKouParams{T1}}, τ::T, tol::T) where {T,T1}
 
 asymptoticLogOrder(model::KouParams{T}) where {T} = 2 * one(T) #the diffusion dominates: log|φ(u)| ~ -σ²u²τ/2
 asymptoticLogOrder(model::HestonKouParams{T}) where {T} = one(T)
+
+#the jumps do not change the exponential decay of the Heston characteristic function
+cinf(params::HestonKouParams, τ) = cinf(params.heston, τ)

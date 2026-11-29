@@ -6,8 +6,9 @@ struct VarianceGammaParams{T}
 end
 
 DefaultCharFunc(params::VarianceGammaParams{Float64}) = DefaultCharFunc{VarianceGammaParams{Float64},Complex{Float64}}(params)
+DefaultCharFunc(params::VarianceGammaParams{T}) where {T} = DefaultCharFunc{VarianceGammaParams{T},Complex{T}}(params)
 
-function evaluateCharFunc(cf::CharFunc{VarianceGammaParams{T},CR}, z::CT, τ::T) where {T,CR,CT}
+function evaluateCharFunc(cf::CharFunc{VarianceGammaParams{T},CR}, z::CT, τ::TT) where {T,CR,CT,TT}
     p = model(cf)
     cc1 = oneim(cf)
     iz = cc1 * z
@@ -15,7 +16,7 @@ function evaluateCharFunc(cf::CharFunc{VarianceGammaParams{T},CR}, z::CT, τ::T)
     #return (1/(1 - iz*p.θ*p.ν + p.σ^2 * z^2 * p.ν / 2))^(τ/p.ν)
 end
 
-function evaluateLogCharFunc(cf::CharFunc{VarianceGammaParams{T},CR}, z::CT, τ::T) where {T,CR,CT}
+function evaluateLogCharFunc(cf::CharFunc{VarianceGammaParams{T},CR}, z::CT, τ::TT) where {T,CR,CT,TT}
     p = model(cf)
     cc1 = oneim(cf)
     iz = cc1 * z

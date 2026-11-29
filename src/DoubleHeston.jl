@@ -23,21 +23,21 @@ DefaultCharFunc(params::DoubleHestonParams{Float64}) =
 DefaultCharFunc(params::DoubleHestonParams{T}) where {T} =
     DefaultCharFunc{DoubleHestonParams{T},Complex{T}}(params)
 
-cinf(params::DoubleHestonParams{T}, τ::T) where {T} = cinf(params.heston1, τ) + cinf(params.heston2, τ)
+cinf(params::DoubleHestonParams{T}, τ::TT) where {T,TT} = cinf(params.heston1, τ) + cinf(params.heston2, τ)
 
 
 @inline evaluateLogCharFunc(
     p::CharFunc{DoubleHestonParams{T},CR},
     z::CT,
-    τ::T,
-) where {T,CR,CT} = evaluateLogCharFuncAL(p, z, τ)
+    τ::TT,
+) where {T,CR,CT,TT} = evaluateLogCharFuncAL(p, z, τ)
 
 
 function evaluateLogCharFuncAL(
     cf::CharFunc{DoubleHestonParams{T},CR},
     z::CT,
-    τ::T,
-) where {T,CR,CT}
+    τ::TT,
+) where {T,CR,CT,TT}
     p = model(cf)
     cf1 = DefaultCharFunc(p.heston1)
     cf2 = DefaultCharFunc(p.heston2)
@@ -47,14 +47,14 @@ end
 function evaluateLogCharFuncAndDerivative(
     cf::CharFunc{DoubleHestonParams{T},CR},
     z::CT,
-    τ::T)::Tuple{CR,CR} where {T,CR,CT} 
+    τ::TT)::Tuple{CR,CR} where {T,CR,CT,TT} 
     p = model(cf)
     cf1 = DefaultCharFunc(p.heston1)
     cf2 = DefaultCharFunc(p.heston2)
     return evaluateLogCharFuncAndDerivative(cf1, z, τ) .+ evaluateLogCharFuncAndDerivative(cf2, z, τ)
 end
 
-function computeCumulants(p::DoubleHestonParams{T}, τ::T) where {T}
+function computeCumulants(p::DoubleHestonParams{T}, τ::TT) where {T,TT}
     p = model(cf)
     return computeCumulants(p.heston1, τ) + computeCumulants(p.heston2, τ)
 end
@@ -77,7 +77,7 @@ end
 @inline function computeControlVariance(
     cf::CharFunc{DoubleHestonParams{TT}},
     τ::T, kind::Union{FullControlVariance,InitialControlVariance}
-)::T where {T,TT}
+) where {T,TT}
     p = model(cf)
     cf1 = DefaultCharFunc(p.heston1)
     cf2 = DefaultCharFunc(p.heston2)

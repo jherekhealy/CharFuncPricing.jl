@@ -10,8 +10,9 @@ struct SVCJParams{T}
 end
 
 DefaultCharFunc(params::SVCJParams{Float64}) = DefaultCharFunc{SVCJParams{Float64},Complex{Float64}}(params)
+DefaultCharFunc(params::SVCJParams{T}) where {T} = DefaultCharFunc{SVCJParams{T},Complex{T}}(params)
 
-function evaluateLogCharFunc(p::CharFunc{SVCJParams{TT},CR}, z::CT, T::TT) where {TT,CR,CT}
+function evaluateLogCharFunc(p::CharFunc{SVCJParams{TT},CR}, z::CT, T::TTIME) where {TT,CR,CT,TTIME}
     modelj = CharFuncPricing.model(p)
 
     V0 = modelj.heston.v0
@@ -140,3 +141,7 @@ function priceVanillaDuffie(cf::CharFunc{SVCJParams{TT},CR}, S0, K, T; r=0.0) wh
     exp(aT) * (GbTplusdminusd - K * GbTminusd)
 end
 
+
+#jumps of finite activity do not change the exponential decay of the Heston characteristic function: same rules as Heston
+cinf(params::SVCJParams, τ) = cinf(params.heston, τ)
+computeTruncation(cf::CharFunc{SVCJParams{T}}, τ::TT, tol::TT) where {T,TT} = computeTruncation(model(cf).heston, τ, tol)

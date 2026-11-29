@@ -49,7 +49,7 @@ end
 @inline function computeControlVariance(
     cf::CharFunc{HestonParams{TT}},
     τ::T, kind::FullControlVariance
-)::T where {T,TT}
+) where {T,TT}
     p = model(cf)
     ektm = 1 - exp(-p.κ * τ)
     return ektm * (p.v0 - p.θ) / (p.κ * τ) + p.θ
@@ -57,7 +57,7 @@ end
 
 @inline function computeControlVariance(
     cf::CharFunc{HestonParams{TT}},
-    τ::T, kind::InitialControlVariance)::T where {TT,T}
+    τ::T, kind::InitialControlVariance) where {TT,T}
     p = model(cf)
     p.v0
 end
@@ -65,9 +65,9 @@ end
 
 function computeControlVariance(
 	cf::DefaultCharFunc{HestonParams{TT}},
-	τ::T, ::JoshiYangControlVariance,
-)::T where {T, TT}
-	a, b = evaluateCharFuncAndDerivative(cf, eps(T) - 1im, τ)
+	τ::TTIME, ::JoshiYangControlVariance,
+) where {TT, TTIME}
+	a, b = evaluateCharFuncAndDerivative(cf, eps(TTIME) - 1im, τ)
 	phid0 = imag(b)
 	# println("phi'(-i)=", phid0)
 	variance = 2phid0 / τ
@@ -77,7 +77,7 @@ end
 
 #cinf(params::HestonCVParams{T}, τ::T) where {T} = cinf(params.heston, τ)
 
-cinf(params::HestonParams{T}, τ::T) where {T} =
+cinf(params::HestonParams{T}, τ::TT) where {T,TT} =
     (params.v0 + params.κ * params.θ * τ) / params.σ * sqrt(1 - params.ρ^2)
 
 #CC the Nemo arbField or Complex type. z: Nemo complex number or Complex number.
@@ -166,8 +166,8 @@ end
 @inline function evaluateLogCharFuncAndDerivative(
     cf::CharFunc{HestonParams{T},CR},
     z::CT,
-    τ::T,
-)::Tuple{CR,CR} where {T,CR,CT}
+    τ::TTIME,
+)::Tuple{CR,CR} where {T,CR,CT,TTIME}
     #derivative towards real part of z
     p = model(cf)
     v0 = p.v0
@@ -834,7 +834,7 @@ function evaluateFourthDerivative(cf::CharFunc{HestonParams{T},CR}, τ::T, u::T)
 
 end
 
-function computeCumulants(cf::CharFunc{HestonParams{T},CR}, τ::T) where {T,CR}
+function computeCumulants(cf::CharFunc{HestonParams{T},CR}, τ::TT) where {T,CR,TT}
     return computeCumulants(model(cf), τ)
 end
 
@@ -882,7 +882,7 @@ function computeCumulantsODE(p::HestonParams{T}, τ::TT; N::Int=30, maxStep=4) w
     return a1 + v0 * b1, 2 * (a2 + v0 * b2), 24 * (a4 + v0 * b4)
 end
 
-function computeCumulants(p::HestonParams{T}, τ::T) where {T}
+function computeCumulants(p::HestonParams{T}, τ::TT) where {T,TT}
     lambda = p.κ
     ubar = p.θ
     u0 = p.v0

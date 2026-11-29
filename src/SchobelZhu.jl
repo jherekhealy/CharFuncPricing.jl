@@ -8,11 +8,12 @@ struct SchobelZhuParams{T}
     σ::T
 end
 DefaultCharFunc(params::SchobelZhuParams{Float64}) = DefaultCharFunc{SchobelZhuParams{Float64},Complex{Float64}}(params)
+DefaultCharFunc(params::SchobelZhuParams{T}) where {T} = DefaultCharFunc{SchobelZhuParams{T},Complex{T}}(params)
 
-cinf(params::SchobelZhuParams{T}, τ::T) where {T} = (params.v0^2/params.σ+τ*params.σ)/2 *sqrt(1-params.ρ^2)
+cinf(params::SchobelZhuParams{T}, τ::TT) where {T,TT} = (params.v0^2/params.σ+τ*params.σ)/2 *sqrt(1-params.ρ^2)
 
 #CC the Nemo arbField or Complex type. z: Nemo complex number or Complex number.
-@inline function evaluateCharFunc(p::CharFunc{SchobelZhuParams{T},CR}, z::CT, τ::T)::CR where {T,CR,CT}
+@inline function evaluateCharFunc(p::CharFunc{SchobelZhuParams{T},CR}, z::CT, τ::TT) where {T,CR,CT,TT}
     return exp(evaluateLogCharFunc(p, z, τ))
 end
 
@@ -24,9 +25,14 @@ end
 end
 
 
-evaluateLogCharFunc(p::CharFunc{SchobelZhuParams{T},CR}, z::CT, τ::T) where {T,CR,CT} = evaluateLogCharFuncZhu(p, z, τ)
+evaluateLogCharFunc(p::CharFunc{SchobelZhuParams{T},CR}, z::CT, τ::TT) where {T,CR,CT,TT} = evaluateLogCharFuncZhu(p, z, τ)
 
-function evaluateLogCharFuncLK(cf::CharFunc{SchobelZhuParams{T},CR}, z::CT, τ::T)::CR where {T,CR,CT}
+#ln phi(i x) for real x, real inside the strip where the moment E[F^(1-x)] is finite. Used by the optimal alpha of Andersen-Lake.
+@inline function evaluateLogCharFuncAtImag(cf::CharFunc{SchobelZhuParams{T},CR}, imz::T, τ::T)::T where {T,CR}
+    return real(evaluateLogCharFunc(cf, imz * oneim(cf), τ))
+end
+
+function evaluateLogCharFuncLK(cf::CharFunc{SchobelZhuParams{T},CR}, z::CT, τ::TT) where {T,CR,CT,TT}
     #Lord and Kahl formulation
     p = model(cf) #model(cf), abstract cf with concrete types: LK, Zhu.
     v0 = p.v0
@@ -57,7 +63,7 @@ function evaluateLogCharFuncLK(cf::CharFunc{SchobelZhuParams{T},CR}, z::CT, τ::
     return A + Bs * v0 + Bv * v0^2
 end
 
-function evaluateLogCharFuncZhu(cf::CharFunc{SchobelZhuParams{T},CR}, z::CT, τ::T)::CR where {T,CR,CT}
+function evaluateLogCharFuncZhu(cf::CharFunc{SchobelZhuParams{T},CR}, z::CT, τ::TT) where {T,CR,CT,TT}
     #Zhu formulation: faster but issue with complex log. Here we use Cui log adj.
     p = model(cf)
     v0 = p.v0
@@ -73,27 +79,38 @@ function evaluateLogCharFuncZhu(cf::CharFunc{SchobelZhuParams{T},CR}, z::CT, τ:
     γ1 = sqrt(2 * σ^2 * s12 + κ^2)
     γ3 = κ^2 * θ - s22 * σ^2
     γ2 = (κ - 2 * σ^2 * s32) / γ1
-    ch1 = cosh(γ1 * τ)
-    sh1 = sinh(γ1 * τ)
-    egt = ch1 + sh1
-    γ4 = ch1 + γ2 * sh1
-    H3 = (κ - γ1 * (sh1 + γ2 * ch1) / γ4) / σ^2
-    H4 = ((κ * θ * γ1 - γ2 * γ3) + γ3 * (sh1 + γ2 * ch1)) / (γ4 * γ1 * σ^2) - κ * θ / σ^2
+    #cosh(γ1 τ) and sinh(γ1 τ) overflow for large |u|. With q = exp(-γ1 τ), |q| <= 1 (principal sqrt), ch1 = (1 + q^2)/(2q), sh1 = (1 - q^2)/(2q),
+    #γ4 = ch1 + γ2 sh1 = γ4s / (2q) and egt = 1/q, so every ratio below only involves q.
+    q = exp(-γ1 * τ)
+    q2 = q * q
+    γ4s = (1 + γ2) + q2 * (1 - γ2)
+    shch = ((1 + γ2) - q2 * (1 - γ2)) / γ4s #(sh1 + γ2 ch1) / γ4
+    H3 = (κ - γ1 * shch) / σ^2
+    H4 = ((κ * θ * γ1 - γ2 * γ3) * (2 * q / γ4s) + γ3 * shch) / (γ1 * σ^2) - κ * θ / σ^2
     #H5 = -(γ1*τ-log(γ1)+ log(γ1* γ4/egt) )/ 2
-    H5 = -(γ1 * τ + log(γ4 / egt)) / 2 # here we adjust the log to always use the main branch.
+    H5 = -(γ1 * τ + log(γ4s / 2)) / 2 # log(γ4 / egt) = log(γ4s / 2), here we adjust the log to always use the main branch.
     #original SZ
     #H5 = -log(γ4)/2
-    H5 += κ * τ / 2 + (sh1 / γ4 - γ1 * τ) / (2 * γ1^3 * σ^2) * ((κ^2 * θ^2 * γ1^2 - γ3^2))
-    H5 += γ3 / (γ1^3 * γ4 * σ^2) * (κ * θ * γ1 - γ2 * γ3) * (ch1 - 1)
+    H5 += κ * τ / 2 + ((1 - q2) / γ4s - γ1 * τ) / (2 * γ1^3 * σ^2) * ((κ^2 * θ^2 * γ1^2 - γ3^2))
+    H5 += γ3 / (γ1^3 * σ^2) * (κ * θ * γ1 - γ2 * γ3) * (1 - q)^2 / γ4s #(ch1 - 1) / γ4 = (1 - q)^2 / γ4s
     return -s32 * v0^2 - iu * ρ * σ * τ / 2 + H3 / 2 * v0^2 + H4 * v0 + H5
 end
 
-function computeCumulants(cf::CharFunc{SchobelZhuParams{T},CR}, τ::T) where {T,CR}
+function computeCumulants(cf::CharFunc{SchobelZhuParams{T},CR}, τ::TT) where {T,CR,TT}
     return computeCumulants(model(cf),τ)
 end
 
-    function computeCumulants(p::SchobelZhuParams{T}, τ::T) where {T}
-        κ = p.κ
+#Cumulants from the Taylor expansion of the log characteristic function at 0.
+function computeCumulantsTaylor(p::SchobelZhuParams{T}, τ::TT) where {T,TT}
+    t = Taylor1(T, 5)
+    cft = evaluateLogCharFuncZhu(DefaultCharFunc(p), t, τ)
+    return (imag(cft.coeffs[2]), -real(cft.coeffs[3]) * 2, real(cft.coeffs[5] * 2 * 3 * 4))
+end
+
+function computeCumulants(p::SchobelZhuParams{T}, τ::TT) where {T,TT}
+    #The closed form below cancels exponentially in κτ (relative error about 1e-11 at κτ=2, 1e-5 at 4, order one at 5), the Taylor expansion does not.
+    p.κ * τ > 2 && return computeCumulantsTaylor(p, τ)
+    κ = p.κ
     θ = p.θ
     v0 = p.v0
     σ = p.σ

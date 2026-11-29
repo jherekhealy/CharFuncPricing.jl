@@ -7,44 +7,53 @@ export FlinnCharFuncPricer, priceEuropean, AdaptiveFlinnCharFuncPricer
 
 
 #Adaptive Flinn with variable transform.
-struct AdaptiveFlinnCharFuncPricer{T}
+#The adaptive mesh is built on the primal values (ForwardDiff.value) of the integrand, the values stored at the nodes keep
+#their full type V (e.g. ForwardDiff.Dual): the mesh is the same as for Float64 parameters and AD differentiates on it.
+struct AdaptiveFlinnCharFuncPricer{T,V,VC,PI}
     τ::T
-    kcos::Array{T,2}
-    vControl::T
-    pi::T
+    kcos::Array{V,2}
+    vControl::VC
+    pi::PI
     function AdaptiveFlinnCharFuncPricer(
         p::CharFunc,
         τ::T;
         qTol::T = sqrt(eps(T)),
         minDepth::Int = 3,
+        scale::T = one(T), #u = scale (1+z)/(1-z), see ScaledALTransformation
     ) where {T}
         mcos = Dict{T,Tuple{T,T,T,T}}()
         iPure = oneim(p)
-        @inline function integrand(z::T)::Tuple{T,T,T,T} where {T}
+        V = typeof(real(evaluateCharFunc(p, one(T) - iPure / 2, τ)))
+        mfull = Dict{T,NTuple{4,V}}()
+        @inline function integrandFull(z::T)
             if z == one(T)
                 #x=+infty
-                return zero(T), zero(T), zero(T), zero(T)
+                return zero(V), zero(V), zero(V), zero(V)
             end
-            x = (1 + z) / (1 - z)
+            x = scale * (1 + z) / (1 - z)
             u = x - iPure / 2
             (phi, phi_d) = evaluateCharFuncAndDerivative(p, u, τ) #derivative towards real part of u
             denom = (1 / 4 + x^2)
             phi /= denom
             phi_d = (phi_d - phi * 2 * x) / denom
-            factor = 2 / (1 - z)^2
+            factor = 2 * scale / (1 - z)^2
             phi *= factor
             phi_d = phi_d * factor^2 + 2 / (1 - z) * phi
-            return real(phi), imag(phi), real(phi_d), imag(phi_d)
+            return V(real(phi)), V(imag(phi)), V(real(phi_d)), V(imag(phi_d))
+        end
+        @inline function integrand(z::T)::Tuple{T,T,T,T}
+            v = get!(() -> integrandFull(z), mfull, z)
+            return map(ForwardDiff.value, v)
         end
 
-        @inline function fcos(x::T)::Tuple{T,T} where {T}
+        @inline function fcos(x::T)::Tuple{T,T}
             v = integrand(x)
             if (x != 1)
                 mcos[x] = v
             end
             return (v[1], v[3])
         end
-        @inline function fsin(x::T)::Tuple{T,T} where {T}
+        @inline function fsin(x::T)::Tuple{T,T}
             # v = get!(mcos,x , integrand(x))
             local v
             if haskey(mcos, x)
@@ -74,12 +83,12 @@ struct AdaptiveFlinnCharFuncPricer{T}
             zLast = zNext
         end
         sortedKeys = sort!(collect(keys(mcos)))
-        kcos = zeros(T, (5, length(mcos) * 2 - 1))
+        kcos = zeros(V, (5, length(mcos) * 2 - 1))
         #convert to original coordinate
         for (i, u) in enumerate(sortedKeys)
-            v = mcos[u]
-            x = (1 + u) / (1 - u)
-            factor = 2 / (1 - u)^2
+            v = mfull[u]
+            x = scale * (1 + u) / (1 - u)
+            factor = 2 * scale / (1 - u)^2
             kcos[:, i*2-1] = [
                 x,
                 v[1] / factor,
@@ -93,9 +102,9 @@ struct AdaptiveFlinnCharFuncPricer{T}
             a = @view kcos[:, i*2-1]
             b = @view kcos[:, (i+1)*2-1]
             x = (a[1] + b[1]) / 2
-            u = (x - 1) / (x + 1) #(1-u)*x = 1+u => u(1+x) = x-1 => u=(x-1)/(x+1)
-            v = integrand(u)
-            factor = 2 / (1 - u)^2
+            u = ForwardDiff.value((x - scale) / (x + scale)) #(1-u)*x = s(1+u) => u=(x-s)/(x+s)
+            v = integrandFull(u)
+            factor = 2 * scale / (1 - u)^2
             kcos[:, i*2] = [
                 x,
                 v[1] / factor,
@@ -105,27 +114,28 @@ struct AdaptiveFlinnCharFuncPricer{T}
             ]
         end
         #end interval = kcos[1,end]
-        return new{T}(τ, kcos, getControlVariance(p), const_pi(p))
+        vc, piHigh = getControlVariance(p), const_pi(p)
+        return new{T,V,typeof(vc),typeof(piHigh)}(τ, kcos, vc, piHigh)
     end
 
 end
 
 
 function priceEuropean(
-    p::AdaptiveFlinnCharFuncPricer{T},
+    p::AdaptiveFlinnCharFuncPricer{T,V},
     isCall::Bool,
     strike::T,
     forward::T,
     τ::T,
     discountDf::T
-) where {T}
+) where {T,V}
     if τ != p.τ
         throw(DomainError(τ, string("maturity is different from pricer maturity ", p.τ)))
     end
     #intervals are not equals anymore! => cubic hermite spline f, fp.
     #for now, double the points, note: need to transform f and f' back as well.
-    freq = log(strike / forward) #-k
-    integral = zero(T)
+    freq = V(log(strike / forward)) #-k
+    integral = zero(V)
     kcos = p.kcos
     nx = size(kcos)[2] #cols
 
@@ -156,12 +166,13 @@ function priceEuropean(
 end
 
 #Flinn with truncation: very fast, but truncation rule not always robust
-struct FlinnCharFuncPricer{T}
+#as AdaptiveFlinnCharFuncPricer: mesh and truncation from the primal values, node values of full type V.
+struct FlinnCharFuncPricer{T,V,VC,PI}
     τ::T
     b::T
-    kcos::Array{T,2}
-    vControl::T
-    pi::T
+    kcos::Array{V,2}
+    vControl::VC
+    pi::PI
     function FlinnCharFuncPricer(
         p::CharFunc,
         τ::T;
@@ -171,27 +182,33 @@ struct FlinnCharFuncPricer{T}
         maxTailIterations=16
     ) where {T}
         if b == 0
-            b = computeTruncation(p, τ, T(1e-2))
+            b = T(ForwardDiff.value(computeTruncation(p, τ, T(1e-2))))
         end
         mcos = Dict{T,Tuple{T,T,T,T}}()
         iPure = oneim(p)
-        @inline function integrand(x::T)::Tuple{T,T,T,T} where {T}
+        V = typeof(real(evaluateCharFunc(p, one(T) - iPure / 2, τ)))
+        mfull = Dict{T,NTuple{4,V}}()
+        @inline function integrandFull(x::T)
             u = x - 0.5 * iPure
             (phi, phi_d) = evaluateCharFuncAndDerivative(p, u, τ) #derivative towards real part of u
             denom = 0.25 + x^2
             phi /= denom
             phi_d /= denom
-            return real(phi),
-            imag(phi),
-            (real(phi_d) - real(phi) * 2 * x / denom),
-            (imag(phi_d) - imag(phi) * 2 * x / denom)
+            return V(real(phi)),
+            V(imag(phi)),
+            V(real(phi_d) - real(phi) * 2 * x / denom),
+            V(imag(phi_d) - imag(phi) * 2 * x / denom)
         end
-        @inline function fcos(x::T)::Tuple{T,T} where {T}
+        @inline function integrand(x::T)::Tuple{T,T,T,T}
+            v = get!(() -> integrandFull(x), mfull, x)
+            return map(ForwardDiff.value, v)
+        end
+        @inline function fcos(x::T)::Tuple{T,T}
             v = integrand(x)
             mcos[x] = v
             return (v[1], v[3])
         end
-        @inline function fsin(x::T)::Tuple{T,T} where {T}
+        @inline function fsin(x::T)::Tuple{T,T}
             # v = get!(mcos,x , integrand(x))
             local v
             if haskey(mcos, x)
@@ -230,28 +247,29 @@ struct FlinnCharFuncPricer{T}
             end
         end
         sortedKeys = sort!(collect(keys(mcos)))
-        kcos = zeros(T, (5, length(mcos)))
+        kcos = zeros(V, (5, length(mcos)))
         for (i, u) in enumerate(sortedKeys)
-            v = mcos[u]
+            v = mfull[u]
             kcos[:, i] = [u, v[1], v[2], v[3], v[4]]
         end
-        return new{T}(τ, b, kcos, getControlVariance(p), const_pi(p))
+        vc, piHigh = getControlVariance(p), const_pi(p)
+        return new{T,V,typeof(vc),typeof(piHigh)}(τ, b, kcos, vc, piHigh)
     end
 end
 
 function priceEuropean(
-    p::FlinnCharFuncPricer{T},
+    p::FlinnCharFuncPricer{T,V},
     isCall::Bool,
     strike::T,
     forward::T,
     τ::T,
     discountDf::T,
-) where {T}
-    freq = log(strike / forward) #-k
+) where {T,V}
+    freq = V(log(strike / forward)) #-k
     sqrtEps = sqrt(eps(T))
-    integral = T(0)
-    diff = T(0)
-    diff1 = T(0)
+    integral = zero(V)
+    diff = zero(V)
+    diff1 = zero(V)
     kcos = p.kcos
     nx = size(kcos)[2] #cols
     local fp::FlinnParams
@@ -475,15 +493,17 @@ function computeTruncation(cf::CharFunc{HestonTSParams{T1,T2}}, τ::T, tol::T) w
     return computeTruncation(averageParams, τ, tol)
 end
    
-function computeTruncation(cf::CharFunc{HestonParams{T}}, τ::T, tol::T) where {T}
+function computeTruncation(cf::CharFunc{HestonParams{T}}, τ::TT, tol::TT) where {T,TT}
     p = model(cf)
     return computeTruncation(p, τ, tol)
 end
-function computeTruncation(p::HestonParams{T}, τ::T, tol::T) where {T}
-    c_inf = cinf(p, τ)
-    u = T(lambertW(Float64(c_inf / tol))) / c_inf
-    if p.v0 * τ < 0.1 
-         ushort = sqrt(T(lambertW(Float64(p.v0 * τ / (tol^2)))) / (p.v0 * τ))
+#a truncation point, computed on the primal values of the parameters (it is a discretization choice, not differentiated)
+function computeTruncation(p::HestonParams{T}, τ::TT, tol::TT) where {T,TT}
+    c_inf = ForwardDiff.value(cinf(p, τ))
+    v0τ = ForwardDiff.value(p.v0 * τ)
+    u = TT(lambertW(Float64(c_inf / tol))) / c_inf
+    if v0τ < 0.1 
+         ushort = sqrt(TT(lambertW(Float64(v0τ / (tol^2)))) / v0τ)
          u = max(u,ushort) #sometimes the regular heston cinf is more restrictive. ex: small v0, kappa, theta, large vol of vol, long maturity.
     else
         u = max(u,10.0) #this is an asymptotic formula, it does not make sense for small 
@@ -492,13 +512,13 @@ function computeTruncation(p::HestonParams{T}, τ::T, tol::T) where {T}
     return u
 end
 
-function computeTruncation(cf::CharFunc{DoubleHestonParams{T}}, τ::T, tol::T) where {T}
+function computeTruncation(cf::CharFunc{DoubleHestonParams{T}}, τ::TT, tol::TT) where {T,TT}
     p = model(cf)
-    c_inf = cinf(p, τ)
-    u = T(lambertW(Float64(c_inf / tol))) / c_inf
-    totalVariance = (p.heston1.v0 * τ + p.heston2.v0*τ)
+    c_inf = ForwardDiff.value(cinf(p, τ))
+    u = TT(lambertW(Float64(c_inf / tol))) / c_inf
+    totalVariance = ForwardDiff.value(p.heston1.v0 * τ + p.heston2.v0*τ)
     if totalVariance < 0.1 
-         ushort = sqrt(T(lambertW(Float64(totalVariance / (tol^2)))) / totalVariance)
+         ushort = sqrt(TT(lambertW(Float64(totalVariance / (tol^2)))) / totalVariance)
          u = ushort
     end
     #u = max(u,10.0)
@@ -509,3 +529,10 @@ end
 @inline tuplejoin(x) = x
 @inline tuplejoin(x, y) = (x..., y...)
 @inline tuplejoin(x, y, z...) = (x..., tuplejoin(y, z...)...)
+#fallback for the models without a specific rule (e.g. rough Heston): the point where the Black characteristic function of the
+#same half moment E[F^(1/2)], divided by u², falls below tol. The adaptive tail extension of the Filon and Flinn pricers refines it.
+function computeTruncation(cf::CharFunc, τ, tol)
+    w = ForwardDiff.value(τ * jyControlVariance(cf, τ, LewisContour()))
+    tolv = ForwardDiff.value(tol)
+    return sqrt(2 * log(1 / tolv) / max(w, eps(typeof(w)))) + 1
+end

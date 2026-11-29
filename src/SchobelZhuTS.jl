@@ -54,7 +54,7 @@ function average(p::SchobelZhuTSParams{T1,T2}, τ::T) where {T1,T2,T}
     return SchobelZhuParams(p.v0, κ, θ, ρ, σ)
 end
 
-cinf(params::SchobelZhuTSParams{T}, τ::T) where {T} = cinf(average(params, τ), τ)
+cinf(params::SchobelZhuTSParams{T}, τ::TT) where {T,TT} = cinf(average(params, τ), τ)
 
 
 function evaluateLogCharFunc(

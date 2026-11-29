@@ -44,7 +44,8 @@ struct TanhSinhQuadrature{T} <: ALQuadrature{T}
     end
 end
 
-function integrate(q::TanhSinhQuadrature{T}, integrand)::T where {T}
+#the integrand values may be of another type than T (e.g. ForwardDiff.Dual), the sum then takes their type
+function integrate(q::TanhSinhQuadrature{T}, integrand) where {T}
     n = trunc(Int, (length(q.w) - 1) / 2)
     Il = Base.zero(T)
     Iprev = one(T)
@@ -160,13 +161,22 @@ end
 
 #Andersen and Lake "Robust High-Precision Option Pricing by Fourier Transforms: Contour Deformations and Double-Exponential Quadrature"
 #Supports Heston & ShobelZhu
-struct ALCharFuncPricer{T,CF<:CharFunc}
+#cfPrimal has the primal values of the parameters (ForwardDiff.value): the optimal α and the contour are chosen on it, they are
+#discretization choices and are not differentiated. Only the integrand of cf carries the derivatives.
+struct ALCharFuncPricer{T,CF<:CharFunc,CFP<:CharFunc}
     cf::CF
     quadrature::ALQuadrature{T}
+    cfPrimal::CFP
 end
+ALCharFuncPricer(cf::CharFunc, quadrature::ALQuadrature) = ALCharFuncPricer(cf, quadrature, primalCharFunc(cf))
+
+primalCharFunc(cf::CharFunc) = cf
+primalModel(m::Union{HestonParams,SchobelZhuParams}) = typeof(m).name.wrapper(map(ForwardDiff.value, (m.v0, m.κ, m.θ, m.ρ, m.σ))...)
+primalModel(m::DoubleHestonParams) = DoubleHestonParams(primalModel(m.heston1), primalModel(m.heston2))
+primalCharFunc(cf::DefaultCharFunc{<:Union{HestonParams{<:ForwardDiff.Dual},SchobelZhuParams{<:ForwardDiff.Dual},DoubleHestonParams{<:ForwardDiff.Dual}}}) = DefaultCharFunc(primalModel(model(cf)))
 
 function ALCharFuncPricer(cf:: Union{CharFunc{HestonParams{T}, CR},CharFunc{DoubleHestonParams{T}, CR},CharFunc{SchobelZhuParams{T},CR}}; n::Int=200) where {CR,T}
-    return ALCharFuncPricer(cf, TanhSinhQuadrature(n,eps(T)))
+    return ALCharFuncPricer(cf, TanhSinhQuadrature(n,eps(typeof(ForwardDiff.value(one(T))))))
 end
 
 
@@ -188,12 +198,12 @@ function priceEuropean(
     discountDf::T,
 ) where {T}
     cf = p.cf
-    m = model(cf)
+    m = model(p.cfPrimal)
     ω = log(forward / strike)
     r = computeR(m, ω, τ)
     piHigh = T(Base.pi)# pi(cf)
     angle = (r * ω < 0) ? piHigh / 12 * sign(ω) : Base.zero(T)
-    α = optimalAlpha(p.cf, τ, ω)
+    α = optimalAlpha(p.cfPrimal, τ, ω)
     logmax = -log(floatmin(T)) - 8
     if α > 0
         α = min(α, logmax / abs(ω))
@@ -206,7 +216,7 @@ function priceEuropean(
     cc1a =  α * cc1
     cc1t = tana*cc1 +1
     nEval = 0
-    @inline function integrand(x::T)::T
+    @inline function integrand(x::T)
         hx = -cc1a + x * cc1t
         logChar = evaluateLogCharFunc(cf, hx - cc1, τ)
         # Qhx = exp(logChar) / (hx * (hx - cc1))
@@ -329,6 +339,11 @@ end
     return D2 = β^2 - 4 * p.σ^2 * k * (k - 1)
 end
 
+const ALPHA_RHO_LIGHT = 0.99 #maximum |ρ| to select α on the side where a critical moment runs to infinity as |ρ| -> 1
+const ALPHA_RHO_HEAVY = 1 - 1e-8
+withCorrelation(p::HestonParams, ρ) = HestonParams(p.v0, p.κ, p.θ, ρ, p.σ)
+withCorrelation(p::SchobelZhuParams, ρ) = SchobelZhuParams(p.v0, p.κ, p.θ, ρ, p.σ)
+
 #ω is log(F/K)
 function optimalAlpha(
     cf::Union{CharFunc{HestonParams{T},CR},CharFunc{SchobelZhuParams{T},CR}},
@@ -336,7 +351,15 @@ function optimalAlpha(
     ω::T,
 )::T where {T,CR}
 
-    # θ = p.θ
+    # The brackets degenerate as |ρ| -> 1: the critical moment on the light-tail side (k+ for ρ<0 and ω<0, k- for ρ>0 and ω>=0) goes to infinity,
+    # and k± divide by 1-ρ². α is only a conditioning choice, the price is exact for any α in the moment strip, so we select it with a clamped ρ.
+    # On the light-tail side the strip of the clamped model is included in the strip of the true model, so α stays admissible (clamping on the
+    # heavy-tail side would not be). On the heavy-tail side the critical moment is finite and we only avoid 1-ρ²=0.
+    m = model(cf)
+    ρmax = ((ω < 0) == (m.ρ < 0)) ? T(ALPHA_RHO_LIGHT) : T(ALPHA_RHO_HEAVY)
+    if abs(m.ρ) > ρmax
+        return optimalAlpha(DefaultCharFunc(withCorrelation(m, copysign(ρmax, m.ρ))), τ, ω)
+    end
 
     km0, kp0 = kmp(cf, τ, zero(T))
     #critial moments solution of M(k) == 1/D * log(beta-D / beta+D)  k in k-, k+ or ... (eqn 36)

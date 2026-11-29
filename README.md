@@ -209,6 +209,12 @@ The start of the range can also be set with the keyword `b`, and the extension i
 ## Joshi-Yang integration
 A direct implementation of Joshi-Yang pricing with a Black-Scholes control variate integrated along the real axis combined with a Gauss-Laguerre integration is given.
 
+**Contour convention matters.** The quadrature variable is real, but this implementation evaluates the characteristic function at `u - i` (see `JoshiYang.jl`), corresponding to the share-measure tilt. Lewis evaluates it at `u - i/2`; Attari uses the risk-neutral characteristic function on the real axis. Joshi and Yang found faster integrand convergence for their real-axis integral when the Black-Scholes control is matched at `-i`. This is a useful convergence choice when the share-measure control remains well-conditioned. For Heston, its variance mean reversion is `κ - ρσ`; when this is small or negative, the matched control variance can grow rapidly with maturity. This is a numerical conditioning issue at finite maturities, not by itself proof that the price is undefined.
+
+The plot compares 128-point Gauss-Laguerre versions of three control-variate formulas, using the same adaptive node scaling: Joshi-Yang (`u - i`, control matched by the derivative at `-i`), Lewis (`u - i/2`, control matched by the characteristic function at `-i/2`), and an Attari-style real-axis formula (control matched by the derivative at zero). Parameters are `v0 = θ = 0.04`, `κ = 0.5`, `σ = 1`, `F = 1`, `T = 10`; `K/F` is 1 or 1.5. Andersen-Lake with 250 tanh-sinh nodes is the reference. As positive correlation crosses `κ - ρσ = 0`, the JY control variance and price error rise sharply in this example. Lewis and Attari remain accurate here. At `T = 1` and `3`, all three variants were accurate across the same correlation sweep. These results support testing a less tilted contour for positive-correlation, long-dated cases; they do not establish a universal ranking.
+
+![Heston contour and control-variate comparison at positive correlation](docs/joshi_positive_rho.png)
+
 ```julia
 using CharFuncPricing
 cf = DefaultCharFunc(HestonParams(0.04, 0.5, 0.04, -0.9, 1.0))
