@@ -1,5 +1,6 @@
 using FFTW, LinearAlgebra
 export SwiftCharFuncPricer, makeSwiftCharFuncPricer, findSwiftScaling
+export TiltedSwiftCharFuncPricer, makeTiltedSwiftCharFuncPricer
 
 struct SwiftCharFuncPricer{T}
     τ::T
@@ -11,6 +12,114 @@ struct SwiftCharFuncPricer{T}
     k2::Int
     uk::Array{T,1}
     cl::Array{T,1}
+end
+
+"""Characteristic function under the Esscher tilt `alpha` of a base model."""
+struct EsscherCharFunc{MT,CR,CF<:CharFunc{MT,CR},T} <: CharFunc{MT,CR}
+    cf::CF
+    alpha::T
+    normalizer::CR
+end
+
+model(cf::EsscherCharFunc) = model(cf.cf)
+
+function EsscherCharFunc(cf::CharFunc{MT,CR}, alpha::T, τ) where {MT,CR,T}
+    normalizer = evaluateCharFunc(cf, -oneim(cf) * alpha, τ)
+    return EsscherCharFunc{MT,CR,typeof(cf),T}(cf, alpha, normalizer)
+end
+
+@inline evaluateCharFunc(cf::EsscherCharFunc, z, τ) =
+    evaluateCharFunc(cf.cf, z - oneim(cf) * cf.alpha, τ) / cf.normalizer
+@inline evaluateLogCharFunc(cf::EsscherCharFunc, z, τ) =
+    evaluateLogCharFunc(cf.cf, z - oneim(cf) * cf.alpha, τ) - log(cf.normalizer)
+
+# Use Taylor expansion here instead of model-specific cumulants, which would
+# describe the untilted distribution and therefore give the wrong truncation.
+function computeCumulants(cf::EsscherCharFunc, τ::T; n=4) where {T}
+    t = Taylor1(T, n + 1)
+    cft = evaluateLogCharFunc(cf, t, τ)
+    (cft isa Taylor1 && length(cft.coeffs) >= n + 1) ||
+        throw(ArgumentError("cumulants are unavailable for the Esscher tilted characteristic function"))
+    if n == 4
+        return (imag(cft.coeffs[2]), -real(cft.coeffs[3]) * 2,
+            real(cft.coeffs[5]) * 24)
+    elseif n == 2
+        return (imag(cft.coeffs[2]), -real(cft.coeffs[3]) * 2)
+    end
+    throw(DomainError(n, "n must be 2 or 4"))
+end
+
+"""SWIFT representation priced with an Esscher tilted, covered-call payoff."""
+struct TiltedSwiftCharFuncPricer{T,P,N,B}
+    pricer::P
+    alpha::T
+    normalizer::N
+    spectrum::B
+end
+
+function makeTiltedSwiftCharFuncPricer(cf::CharFunc, τ::T, m::Int, l::Number;
+        alpha=0.5, tol=sqrt(eps(T)), densityCalculator=nothing) where {T}
+    0 < alpha < 1 || throw(DomainError(alpha, "the Esscher tilt must lie strictly between 0 and 1"))
+    tilted = EsscherCharFunc(cf, T(alpha), τ)
+    densityCalculator === nothing && (densityCalculator = TrapezoidalDensityCalculator())
+    p = makeSwiftCharFuncPricer(tilted, τ, m, l; tol=tol, densityCalculator=densityCalculator)
+    return TiltedSwiftCharFuncPricer(p, T(alpha), tilted.normalizer,
+        zeros(Complex{T}, 2p.j))
+end
+
+function calculateTiltedCoveredCall!(uk::Vector{T}, spectrum::Vector{Complex{T}},
+        p::SwiftCharFuncPricer{T}, strike::T, forward::T, alpha::T, J::Int) where {T}
+    m, κ, c = p.m, p.k1, p.c
+    N = 2J
+    x = log(forward / strike)
+    logStrike = -x
+    lo1, hi1 = -c, min(c, logStrike)
+    lo2, hi2 = max(-c, logStrike), c
+    length(spectrum) == N || throw(DimensionMismatch("payoff FFT buffer has the wrong length for J=$J"))
+    fill!(spectrum, zero(Complex{T}))
+    twom = 2^m
+    @inbounds for j in 1:J
+        w = (j - T(0.5)) * T(pi) / J
+        q = zero(Complex{T})
+        if hi1 > lo1
+            z = (one(T) - alpha) + im * w * twom
+            q += (exp(z * hi1) - exp(z * lo1)) / z
+        end
+        if hi2 > lo2
+            z = -alpha + im * w * twom
+            q += (strike / forward) * (exp(z * hi2) - exp(z * lo2)) / z
+        end
+        spectrum[j] = q
+    end
+    fft!(spectrum)
+    @inbounds for k in 1:κ
+        uk[k] = real(spectrum[k+1] * exp(-im * T(pi) * k / N)) / J
+    end
+    @inbounds for k in -κ+1:0
+        uk[2κ+k] = real(spectrum[mod(k, N)+1] * exp(-im * T(pi) * k / N)) / J
+    end
+    return uk
+end
+
+function priceEuropean(p::TiltedSwiftCharFuncPricer{T}, isCall::Bool, strike::T,
+        forward::T, τ::T, discountDf::T; J=p.pricer.j) where {T}
+    τ == p.pricer.τ || throw(DomainError(τ, "maturity is different from pricer maturity $(p.pricer.τ)"))
+    base = p.pricer
+    calculateTiltedCoveredCall!(base.uk, p.spectrum, base, strike, forward, p.alpha, J)
+    expectation = 2^(base.m / 2) * dot(base.cl, base.uk)
+    coveredCall = discountDf * forward * (one(T) - real(p.normalizer * expectation))
+    put = coveredCall + discountDf * (strike - forward)
+    return isCall ? put + discountDf * (forward - strike) : put
+end
+
+function priceEuropean(p::TiltedSwiftCharFuncPricer{T}, isCalls::AbstractVector{Bool},
+        strikes::AbstractVector, forward::T, τ::T, discountDf::T; J=p.pricer.j) where {T}
+    axes(isCalls) == axes(strikes) || throw(DimensionMismatch("isCalls and strikes must have matching axes"))
+    prices = similar(strikes, T)
+    @inbounds for i in eachindex(isCalls, strikes, prices)
+        prices[i] = priceEuropean(p, isCalls[i], T(strikes[i]), forward, τ, discountDf; J=J)
+    end
+    return prices
 end
 
 asymptoticLogOrder(model::Union{HestonParams{T},SchobelZhuParams{T},SVCJParams{T}}) where {T} = one(T)

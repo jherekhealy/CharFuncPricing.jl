@@ -1,5 +1,6 @@
 export CosAlphaCharFuncPricer, makeCosAlphaCharFuncPricer, priceEuropean
 
+"""COS pricer using a normalized Esscher tilted density and covered-call payoff."""
 struct CosAlphaCharFuncPricer{T}
     τ::T
     a::T
@@ -7,105 +8,77 @@ struct CosAlphaCharFuncPricer{T}
     α::T
     uk::Vector{T}
     phi::Vector{Complex{T}}
+    normalizer::Complex{T}
+    u::Vector{T}
+    q1inv::Vector{Complex{T}}
+    q2inv::Vector{Complex{T}}
+    low1::Vector{Complex{T}}
+    high1::Vector{Complex{T}}
+    low2::Vector{Complex{T}}
+    high2::Vector{Complex{T}}
     pi::T
 end
 
-
-function makeCosAlphaCharFuncPricer(
-    cf::CharFunc{MAINT,CR},
-    τ::T,
-    m::Int,
-    l::Int,
-    α::T
-) where {T,CR,MAINT}
-    p = model(cf)
-    c1, c2, c4 = computeCumulants(cf, τ)
-    c2 = c2 + sqrt(abs(c4))
-    a = c1 - l * sqrt(abs(c2))
-    b = c1 + l * sqrt(abs(c2))
-    # println("a ",a," b ",b)
+function makeCosAlphaCharFuncPricer(cf::CharFunc{MAINT,CR}, τ::T, m::Int,
+        l::Int, α::T) where {T,CR,MAINT}
+    0 < α <= 1 || throw(DomainError(α, "the Esscher tilt must lie in (0, 1]"))
+    tilted = EsscherCharFunc(cf, α, τ)
+    c1, c2, c4 = computeCumulants(tilted, τ)
+    c2 = abs(c2) + sqrt(abs(c4))
+    a = c1 - l * sqrt(c2)
+    b = c1 + l * sqrt(c2)
     piHigh = const_pi(cf)
-    z = @. (0:m) * piHigh / (b - a)
-    phiz = map(z -> evaluateCharFunc(cf, z-Complex(0,α+1), τ), z)
-    uk = Vector{typeof(piHigh)}(undef, m)
-    return CosAlphaCharFuncPricer{T}(τ, a, b, α, uk, phiz, piHigh)
+    u = (0:m) .* piHigh ./ (b - a)
+    norm = tilted.normalizer
+    phiz = map(w -> evaluateCharFunc(cf, w - im * α, τ) / norm, u)
+    phi = @. phiz * exp(-im * u * a)
+    q1inv = @. inv(1 - α + im * u)
+    q2inv = @. inv(-α + im * u)
+    low1 = @. exp((1 - α) * a) * q1inv
+    high1 = @. exp((1 - α) * b + im * u * (b - a)) * q1inv
+    low2 = @. exp(-α * a) * q2inv
+    high2 = @. exp(-α * b + im * u * (b - a)) * q2inv
+    return CosAlphaCharFuncPricer{T}(τ, a, b, α, zeros(T, m), phi, norm,
+        u, q1inv, q2inv, low1, high1, low2, high2, piHigh)
 end
 
-
-#we adopt here the alternative formula of LeFloch "More Robust Pricing of European Options Based on Fourier Cosine Series Expansions"
-function priceEuropean(
-    p::CosAlphaCharFuncPricer{T},
-    isCall::Bool,
-    strike::T,
-    forward::T,
-    τ::T,
-    discountDf::T,
-) where {T}
-    if τ != p.τ
-        throw(DomainError(τ, string("maturity is different from pricer maturity ", p.τ)))
-    end
-    local pricePut
-    x = log(forward / strike)
-        uk = p.uk
-        α = p.α
-        a = p.a 
-        b = p.b 
-        piHigh = p.pi        
-        sumPut = zero(T)
-    if isCall 
-        eαp1 = exp(-α*b)
-        eα = exp(-(α+1)*b)
-        # uk0 = exp(a)-1-a
-        # uk0 =  (exp(b) -1)-b
-        χ = (-(α+1)*eα + (α+1)) / ((α+1)^2)
-        χp1 = if α == zero(T)
-            b   #(1-alpha*b) * -(alpha) + alpha  / alpha2 
-        else 
-            (-(α)*eαp1 + (α)) / ((α)^2)  
-        end 
-        uk0 = χp1-χ
-        sumPut = uk0*real(p.phi[1]) / (b - a)
-        @inbounds for i = 1:length(uk)
-            z = i * piHigh / (b - a)
-            kPid = ( a) * z
-            sk, ck = sincos(kPid)
-            χ = (-(α+1)*(-1)^i*eα + (α+1)*ck + z*sk) / ((α+1)^2 + z^2)
-            χp1 = (-(α)*(-1)^i*eαp1 + (α)*ck + z*sk) / ((α)^2 + z^2)
-            uk[i] = χp1-χ
-            # sk,ck = sincos(kPid)
-            # uk[i] = (exp(a)+z*sk-ck)/(1+z*z)-sk/z
-            
-            # uk[i] = (exp(b)*(-1)^i -ck +z*sk)/(1+z*z)-sk/z
-            phi = real(p.phi[i+1]) * cos(-z * (a-x)) - imag(p.phi[i+1]) * sin(-z * (a-x))
-            sumPut += phi * uk[i]*2 / (b - a)
+function priceEuropean(p::CosAlphaCharFuncPricer{T}, isCall::Bool, strike::T,
+        forward::T, τ::T, discountDf::T) where {T}
+    τ == p.τ || throw(DomainError(τ, "maturity is different from pricer maturity $(p.τ)"))
+    a, b, α = p.a, p.b, p.α
+    cut = log(strike / forward)
+    lo1, hi1 = a, min(b, cut)
+    lo2, hi2 = max(a, cut), b
+    width = b - a
+    ratio = strike / forward
+    dampedRatio = exp((1 - α) * cut)
+    expansion = zero(T)
+    @inbounds for k in eachindex(p.uk)
+        u = p.u[k]
+        integ = if α == one(T) && iszero(u)
+            if cut <= a
+                ratio * (exp(-a) - exp(-b))
+            elseif cut >= b
+                b - a
+            else
+                (cut - a) + ratio * (exp(-cut) - exp(-b))
+            end
+        elseif cut <= a
+            ratio * real(p.high2[k] - p.low2[k])
+        elseif cut >= b
+            real(p.high1[k] - p.low1[k])
+        else
+            phase = u * (cut - a)
+            s, c = sincos(phase)
+            osc = complex(c, s)
+            real(dampedRatio * osc * (p.q1inv[k] - p.q2inv[k]) -
+                p.low1[k] + ratio * p.high2[k])
         end
-    else 
-        eαp1 = exp(-α*a)
-        eα = exp(-(α+1)*a)
-        #println("eα ",eα, " ep1 ", eαp1, " eax ",exp((α+1)*x) )
-        # uk0 = exp(a)-1-a
-        # uk0 =  (exp(b) -1)-b
-        χ = (-(α+1)*eα + (α+1)) / ((α+1)^2)
-        χp1 = (-(α)*eαp1 + (α)) / ((α)^2)
-        uk0 = χp1-χ
-        sumPut = uk0*real(p.phi[1]) / (b - a)
-        @inbounds for i = 1:length(uk)
-            z = i * piHigh / (b - a)
-            kPid = ( a) * z
-            sk, ck = sincos(kPid)
-            χ = (-(α+1)*eα + (α+1)*ck + z*sk) / ((α+1)^2 + z^2)
-            χp1 = (-(α)*eαp1 + (α)*ck + z*sk) / ((α)^2 + z^2)
-            uk[i] = χp1-χ
-            # sk,ck = sincos(kPid)
-            # uk[i] = (exp(a)+z*sk-ck)/(1+z*z)-sk/z
-            
-            # uk[i] = (exp(b)*(-1)^i -ck +z*sk)/(1+z*z)-sk/z
-            phi = real(p.phi[i+1]) * cos(-z * (a-x)) - imag(p.phi[i+1]) * sin(-z * (a-x))
-            sumPut += phi * uk[i]*2 / (b - a)
-        end
+        weight = k == 1 ? one(T) / 2 : one(T)
+        expansion += weight * real(p.phi[k]) * integ
     end
-        # sumPut *= 
-        price = discountDf  * strike* exp((α+1)*x) * sumPut
-        # pricePut = discountDf  *  strike * sumPut
-    
+    expectation = 2 * expansion / width
+    coveredCall = discountDf * forward * (1 - real(p.normalizer) * expectation)
+    put = coveredCall + discountDf * (strike - forward)
+    return isCall ? put + discountDf * (forward - strike) : put
 end
