@@ -33,9 +33,35 @@ end
 @inline evaluateLogCharFunc(cf::EsscherCharFunc, z, τ) =
     evaluateLogCharFunc(cf.cf, z - oneim(cf) * cf.alpha, τ) - log(cf.normalizer)
 
-# Use Taylor expansion here instead of model-specific cumulants, which would
-# describe the untilted distribution and therefore give the wrong truncation.
-function computeCumulants(cf::EsscherCharFunc, τ::T; n=4) where {T}
+function computeCumulants(cf::EsscherCharFunc, τ::T; n=4, method=:auto) where {T}
+    n in (2, 4) || throw(DomainError(n, "n must be 2 or 4"))
+    method in (:auto, :closed, :fft) || throw(ArgumentError("cumulant method must be :auto, :closed, or :fft"))
+    isHalfHeston = cf.alpha == T(0.5) && model(cf.cf) isa HestonParams
+    if method === :closed || (method === :auto && isHalfHeston)
+        isHalfHeston || throw(ArgumentError("the closed cumulant formula is available for Heston at alpha=0.5"))
+        values = hestonHalfTiltCumulants(model(cf.cf), τ)
+        return n == 4 ? values : values[1:2]
+    end
+    if method === :fft || (method === :auto && zero(T) < cf.alpha < one(T))
+        cf.alpha < one(T) || throw(ArgumentError("Cauchy/FFT cumulants require an interior Esscher tilt"))
+        # Taylor propagation through some model-specific square-root branches can
+        # select the wrong local branch. Extract the local log-CF coefficients on
+        # a small Cauchy circle instead; alpha=1 retains the one-sided Taylor path.
+        nfft = 16
+        radius = min(T(0.1), T(0.2) * min(cf.alpha, one(T) - cf.alpha))
+        samples = Vector{Complex{T}}(undef, nfft)
+        @inbounds for j in 0:nfft-1
+            θ = 2 * T(pi) * j / nfft
+            z = radius * complex(cos(θ), sin(θ))
+            samples[j + 1] = log(evaluateCharFunc(cf, z, τ))
+        end
+        fft!(samples)
+        samples ./= nfft
+        values = (imag(samples[2]) / radius,
+            -2 * real(samples[3]) / radius^2,
+            24 * real(samples[5]) / radius^4)
+        return n == 4 ? values : values[1:2]
+    end
     t = Taylor1(T, n + 1)
     cft = evaluateLogCharFunc(cf, t, τ)
     (cft isa Taylor1 && length(cft.coeffs) >= n + 1) ||
@@ -49,6 +75,37 @@ function computeCumulants(cf::EsscherCharFunc, τ::T; n=4) where {T}
     throw(DomainError(n, "n must be 2 or 4"))
 end
 
+@inline swiftCumulants(cf::EsscherCharFunc, τ, method) = computeCumulants(cf, τ; method=method)
+@inline swiftCumulants(cf::CharFunc, τ, method) = computeCumulants(cf, τ)
+
+# Closed-form Heston log-mgf K(s) = log E[exp(s X_T)]. The half-tilt
+# cumulants are K'(1/2), K''(1/2), and K''''(1/2), evaluated by nested dual
+# numbers on this explicit affine formula (rather than differentiating through
+# the characteristic-function square-root branch selector).
+@inline function hestonLogMgf(p::HestonParams, s, τ)
+    κ, θ, σ, ρ, v0 = p.κ, p.θ, p.σ, p.ρ, p.v0
+    β = κ - ρ * σ * s
+    d = sqrt(β^2 + σ^2 * s * (one(s) - s))
+    αterm = -σ^2 * s * (one(s) - s)
+    γ = ForwardDiff.value(real(β)) >= 0 ? αterm / (β + d) : β - d
+    g = γ / (β + d)
+    e = exp(-d * τ)
+    logRatio = log1p(-g * e) - log1p(-g)
+    A = κ * θ / σ^2 * (γ * τ - 2 * logRatio)
+    B = γ / σ^2 * (one(e) - e) / (one(e) - g * e)
+    return A + v0 * B
+end
+
+function hestonHalfTiltCumulants(p::HestonParams, τ)
+    K(s) = hestonLogMgf(p, s, τ)
+    K1(s) = derivative(K, s)
+    K2(s) = derivative(K1, s)
+    K3(s) = derivative(K2, s)
+    K4(s) = derivative(K3, s)
+    half = one(τ) / 2
+    return (K1(half), K2(half), K4(half))
+end
+
 """SWIFT representation priced with an Esscher tilted, covered-call payoff."""
 struct TiltedSwiftCharFuncPricer{T,P,N,B}
     pricer::P
@@ -58,11 +115,13 @@ struct TiltedSwiftCharFuncPricer{T,P,N,B}
 end
 
 function makeTiltedSwiftCharFuncPricer(cf::CharFunc, τ::T, m::Int, l::Number;
-        alpha=0.5, tol=sqrt(eps(T)), densityCalculator=nothing) where {T}
+        alpha=0.5, tol=sqrt(eps(T)), densityCalculator=nothing,
+        cumulantMethod=:auto) where {T}
     0 < alpha < 1 || throw(DomainError(alpha, "the Esscher tilt must lie strictly between 0 and 1"))
     tilted = EsscherCharFunc(cf, T(alpha), τ)
     densityCalculator === nothing && (densityCalculator = TrapezoidalDensityCalculator())
-    p = makeSwiftCharFuncPricer(tilted, τ, m, l; tol=tol, densityCalculator=densityCalculator)
+    p = makeSwiftCharFuncPricer(tilted, τ, m, l; tol=tol,
+        densityCalculator=densityCalculator, cumulantMethod=cumulantMethod)
     return TiltedSwiftCharFuncPricer(p, T(alpha), tilted.normalizer,
         zeros(Complex{T}, 2p.j))
 end
@@ -107,9 +166,10 @@ function priceEuropean(p::TiltedSwiftCharFuncPricer{T}, isCall::Bool, strike::T,
     base = p.pricer
     calculateTiltedCoveredCall!(base.uk, p.spectrum, base, strike, forward, p.alpha, J)
     expectation = 2^(base.m / 2) * dot(base.cl, base.uk)
-    coveredCall = discountDf * forward * (one(T) - real(p.normalizer * expectation))
-    put = coveredCall + discountDf * (strike - forward)
-    return isCall ? put + discountDf * (forward - strike) : put
+    capRatio = real(p.normalizer * expectation)
+    call = discountDf * forward * (one(T) - capRatio)
+    put = discountDf * (strike - forward * capRatio)
+    return isCall ? call : put
 end
 
 function priceEuropean(p::TiltedSwiftCharFuncPricer{T}, isCalls::AbstractVector{Bool},
@@ -179,9 +239,9 @@ function makeSwiftCharFuncPricerMaree(cf::CharFunc{MAINT,CR}, τ::T, m::Int, l::
     return SwiftCharFuncPricer(τ, c, m, J, J, κ, κ, zeros(T, length(cl)), cl)
 end
 
-function makeSwiftCharFuncPricer(cf::CharFunc{MAINT,CR}, τ::T, m::Int, l::Number; tol=sqrt(eps(T)), densityCalculator=TrapezoidalDensityCalculator(), Jfactor=1) where {T,CR,MAINT}
+function makeSwiftCharFuncPricer(cf::CharFunc{MAINT,CR}, τ::T, m::Int, l::Number; tol=sqrt(eps(T)), densityCalculator=TrapezoidalDensityCalculator(), Jfactor=1, cumulantMethod=:auto) where {T,CR,MAINT}
     #increase c, keep m constant, deduce j from c. More in line with Leitao ORtiz.
-    c1, c2, c4 = computeCumulants(cf, τ)
+    c1, c2, c4 = swiftCumulants(cf, τ, cumulantMethod)
     c2 = abs(c2) + sqrt(abs(c4))
     c = abs(c1) + l * sqrt(abs(c2)) #should also be larger that log(strikemax/f)
     κ = ceil(Int, 2^m * c)

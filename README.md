@@ -28,6 +28,7 @@ For the Heston, Schöbel-Zhu and Kou models, `computeCumulants(params, τ)` prov
 | Cos (Fang-Oosterlee), cumulants truncation | `makeCosCharFuncPricer(cf, τ, m, l)` |
 | Cos on an explicit interval `[a, b]` | `makeCosCharFuncPricer(cf, τ, m, a, b)` |
 | Cos with automatic truncation and number of terms (Junike) | `makeCosCharFuncPricer(cf, τ, tol=1e-8)` |
+| Damped COS on an Esscher contour, fixed or adaptive | `makeCosAlphaCharFuncPricer(cf, τ, m, l, α)`, `makeAdaptiveCosAlphaCharFuncPricer(cf, τ; α=0.5, tol=1e-8)` |
 | Andersen-Lake contour integration | `ALCharFuncPricer(cf)` |
 | Adaptive Flinn / Filon quadratures | `AdaptiveFlinnCharFuncPricer(cf, τ)`, `AdaptiveFilonCharFuncPricer(cf, τ)` |
 | Flinn / Filon quadratures on a truncated range, extended until the tail is negligible | `FlinnCharFuncPricer(cf, τ, tTol=1e-10, qTol=1e-10)`, `FilonCharFuncPricer(cf, τ, tTol=1e-10, qTol=1e-10)` |
@@ -78,6 +79,8 @@ Alternatively, the truncation range and the number of terms may be determined au
 ```julia
 pricer = makeCosCharFuncPricer(cf, τ, tol=1e-8)
 ```
+
+For damped COS, the adaptive constructor centers the interval at the Esscher tilted mean and uses the simple `cinf`/Lambert-W rule for the term count. Supply `relStrike` as a bound on the normalized damped payoff; for a strike ratio `r=K/F`, this is `r^(1-α)`. If one pricer is reused across strikes, use the maximum bound for that strike set. The term estimate is capped by `maxM`; use `strict=true` to throw when it exceeds that cap. The underlying model must define `cinf(model, τ)`.
 
 ### Nemo Usage
 The only difference is to make sure the parameters are of ArbField type (real arbitrary precision), the function `makeCosCharFuncPricer` should also be called on the AcbField type.
