@@ -25,6 +25,15 @@ function evaluateLogCharFunc(cf::CharFunc{VarianceGammaParams{T},CR}, z::CT, τ:
     return logValue
 end
 
+#K(s) = log E[e^{sX_τ}] = -(τ/ν) log(1 - θνs - σ²νs²/2) + sτ/ν log(1 - θν - σ²ν/2), explicit and regular where the argument
+#of the first log is positive; its derivatives by dual numbers (logMgfCumulants of Swift.jl): the cumulants of the density at
+#s = 0, of the Esscher tilted density at s equal to the tilt
+varianceGammaLogMgf(p::VarianceGammaParams, s, τ) =
+    (-τ / p.ν) * log(1 - s * p.ν * (p.θ + p.σ^2 * s / 2)) + s * τ / p.ν * log(1 - p.θ * p.ν - p.σ^2 * p.ν / 2)
+tiltedCumulants(p::VarianceGammaParams, s, τ) = logMgfCumulants(x -> varianceGammaLogMgf(p, x, τ), s)
+computeCumulants(cf::CharFunc{VarianceGammaParams{T},CR}, τ::TT) where {T,CR,TT} = computeCumulants(model(cf), τ)
+computeCumulants(p::VarianceGammaParams, τ) = tiltedCumulants(p, zero(τ), τ)
+
 #truncation of the Fourier integral of Filon: |φ(u)| decays as (νσ²u²/2)^(-τ/ν), and the integrand as |φ|/u²
 function computeTruncation(cf::CharFunc{VarianceGammaParams{T1}}, τ::T, tol::T) where {T,T1}
     p = model(cf)

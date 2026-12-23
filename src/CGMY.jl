@@ -45,11 +45,16 @@ function computeCumulants(cf::CharFunc{CGMYParams{T},CR}, τ::TT) where {T,CR,TT
     return computeCumulants(model(cf), τ)
 end
 
-function computeCumulants(p::CGMYParams{T}, τ::TT) where {T,TT}
-    ε = p.Y - 1 #Γ(1-Y)(M^(Y-1) - G^(Y-1)) = -Γ(2-Y)(M^ε - G^ε)/ε, without the cancellation at Y = 1
-    c1 = p.ω * τ - p.C * τ * gamma(2 - p.Y) * (expm1Ratio(ε, log(p.M)) - expm1Ratio(ε, log(p.G)))
-    c2 = p.σ^2 * τ + p.C * τ * gamma(2 - p.Y) * (p.M^(p.Y - 2) + p.G^(p.Y - 2))
-    c4 = p.C * τ * gamma(4 - p.Y) * (p.M^(p.Y - 4) + p.G^(p.Y - 4))
+computeCumulants(p::CGMYParams{T}, τ::TT) where {T,TT} = tiltedCumulants(p, zero(τ), τ)
+
+#K(s) = ωτs + σ²τs²/2 + CτΓ(-Y)((M-s)^Y - M^Y + (G+s)^Y - G^Y) for -G < s < M; its n-th derivative involves
+#Y(Y-1)...(Y-n+1)Γ(-Y) = (-1)ⁿ Γ(n-Y): the cumulants of the density at s = 0, of the Esscher tilted density at s = α
+function tiltedCumulants(p::CGMYParams, s, τ)
+    m, g = p.M - s, p.G + s
+    ε = p.Y - 1 #Γ(1-Y)(m^(Y-1) - g^(Y-1)) = -Γ(2-Y)(m^ε - g^ε)/ε, without the cancellation at Y = 1
+    c1 = (p.ω + p.σ^2 * s) * τ - p.C * τ * gamma(2 - p.Y) * (expm1Ratio(ε, log(m)) - expm1Ratio(ε, log(g)))
+    c2 = p.σ^2 * τ + p.C * τ * gamma(2 - p.Y) * (m^(p.Y - 2) + g^(p.Y - 2))
+    c4 = p.C * τ * gamma(4 - p.Y) * (m^(p.Y - 4) + g^(p.Y - 4))
     return c1, c2, c4
 end
 

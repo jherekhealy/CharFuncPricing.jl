@@ -31,11 +31,16 @@ end
 
 computeCumulants(cf::CharFunc{NIGParams{T},CR}, τ::TT) where {T,CR,TT} = computeCumulants(model(cf), τ)
 
-function computeCumulants(p::NIGParams{T}, τ::TT) where {T,TT}
-    γ = sqrt(p.α^2 - p.β^2)
-    c1 = (p.ω + p.δ * p.β / γ) * τ
+computeCumulants(p::NIGParams{T}, τ::TT) where {T,TT} = tiltedCumulants(p, zero(τ), τ)
+
+#K(s) = ωτs + δτ(√(α² - β²) - √(α² - (β + s)²)) for |β + s| < α: a tilt by s shifts β to β + s in the derivatives.
+#The cumulants of the density at s = 0, of the Esscher tilted density at s equal to the tilt.
+function tiltedCumulants(p::NIGParams, s, τ)
+    b = p.β + s
+    γ = sqrt(p.α^2 - b^2)
+    c1 = (p.ω + p.δ * b / γ) * τ
     c2 = p.δ * p.α^2 / γ^3 * τ
-    c4 = 3 * p.δ * p.α^2 * (p.α^2 + 4 * p.β^2) / γ^7 * τ
+    c4 = 3 * p.δ * p.α^2 * (p.α^2 + 4 * b^2) / γ^7 * τ
     return c1, c2, c4
 end
 

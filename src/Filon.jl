@@ -150,7 +150,7 @@ end
 startingTruncation(cf::CharFunc, τ::T, tol::T) where {T} = computeTruncation(cf, τ, tol)
 startingTruncation(cf::CharFunc{HestonParams{T}}, τ::TT, tol::TT) where {T,TT} = computeTruncation(cf, τ, TT(1e-2))
 #jumps of finite activity do not change the decay of the Heston characteristic function
-startingTruncation(cf::CharFunc{<:Union{SVCJParams{T},HestonKouParams{T}}}, τ::TT, tol::TT) where {T,TT} = computeTruncation(model(cf).heston, τ, TT(1e-2))
+startingTruncation(cf::CharFunc{<:Union{SVCJParams{T},HestonJumpParams{T}}}, τ::TT, tol::TT) where {T,TT} = computeTruncation(model(cf).heston, τ, TT(1e-2))
 
 #Filon with truncation: very fast, but truncation rule not always robust
 #as AdaptiveFilonCharFuncPricer: mesh and truncation from the primal values, node values of full type.

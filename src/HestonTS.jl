@@ -65,6 +65,19 @@ end
 
 cinf(params::HestonTSParams{T}, τ::TT) where {T,TT} = cinf(average(params, τ),τ)
 
+#exact asymptotic decay rate of |ϕ(u+ia)| for piecewise-constant parameters: v0√(1-ρ₁²)/σ₁ + Σ κₖθₖΔₖ√(1-ρₖ²)/σₖ
+function adaptiveDecayRate(p::HestonTSParams{T}, τ::TT) where {T,TT}
+    n = length(p.startTime)
+    c = p.v0 * sqrt(1 - p.ρ[1]^2) / p.σ[1]
+    for i in 1:n
+        t0 = p.startTime[i]
+        t0 < τ || break
+        t1 = i < n ? min(p.startTime[i+1], τ) : τ
+        c += p.κ[i] * p.θ[i] * (t1 - t0) * sqrt(1 - p.ρ[i]^2) / p.σ[i]
+    end
+    return c
+end
+
 
 function evaluateLogCharFunc(
 	cf::CharFunc{HestonTSParams{T, TT}, CR},

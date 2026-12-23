@@ -70,10 +70,8 @@ function evaluateLogCharFunc(p::CharFunc{SVCJParams{TT},CR}, z::CT, T::TTIME) wh
         a = u .* (1 - u)
         b = sigmav * rhobar * u - kappav
         gamma = sqrt(b .^ 2 + a * sigmav^2)
-        if (a == 0)
-            return (gamma - b) ./ ((gamma - b) + muv * a) * tau  - (2 * muv ) ./ (sigmav^2 + 2*b * muv ) .* log(1 - ((gamma + b) - muv * a) ./ (2 * gamma) .* (1 - exp(-gamma * tau)))
-        end
-        return (gamma - b) ./ ((gamma - b) + muv * a) * tau - (2 * muv * a) ./ (gamma .^ 2 - (b - muv * a) .^ 2) .* log(1 - ((gamma + b) - muv * a) ./ (2 * gamma) .* (1 - exp(-gamma * tau)))
+        #2 muv a / (gamma² - (b - muv a)²), with gamma² - (b - muv a)² = a (sigmav² + 2 b muv - muv² a): regular at a = 0
+        return (gamma - b) ./ ((gamma - b) + muv * a) * tau - (2 * muv) ./ (sigmav^2 + 2 * b * muv - muv^2 * a) .* log(1 - ((gamma + b) - muv * a) ./ (2 * gamma) .* (1 - exp(-gamma * tau)))
     end
 
 
@@ -82,10 +80,9 @@ function evaluateLogCharFunc(p::CharFunc{SVCJParams{TT},CR}, z::CT, T::TTIME) wh
         b = sigmav * rhobar * u - kappav
         c_ = 1 - rhoj * mucv * u
         gamma = sqrt(b .^ 2 + a * sigmav^2)
-        if a == 0
-            return (gamma - b) ./ ((gamma - b) .* c_ + mucv * a) * tau - (2 * mucv ) ./ ((sigmav .* c_) .^ 2 +2*(b .* c_ * mucv )) .* log(1 - ((gamma + b) .* c_ - mucv * a) / (2 * gamma .* c_) .* (1 - exp(-gamma * tau)))
-        end
-        d_ = (gamma - b) ./ ((gamma - b) .* c_ + mucv * a) * tau - (2 * mucv * a) ./ ((gamma .* c_) .^ 2 - (b .* c_ - mucv * a) .^ 2) .* log(1 - ((gamma + b) .* c_ - mucv * a) / (2 * gamma .* c_) .* (1 - exp(-gamma * tau)))
+        #2 mucv a / ((gamma c)² - (b c - mucv a)²), with (gamma c)² - (b c - mucv a)² = a ((sigmav c)² + 2 b c mucv - mucv² a):
+        #regular at a = 0, where the 0/0 of the uncancelled form gives NaN derivatives
+        d_ = (gamma - b) ./ ((gamma - b) .* c_ + mucv * a) * tau - (2 * mucv) ./ ((sigmav .* c_) .^ 2 + 2 * (b .* c_ * mucv) - mucv^2 * a) .* log(1 - ((gamma + b) .* c_ - mucv * a) / (2 * gamma .* c_) .* (1 - exp(-gamma * tau)))
         return exp(mucy * u + sigmacy^2 * u .^ 2 / 2) .* d_
     end
     alpha0 = function (tau, u)

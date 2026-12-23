@@ -54,9 +54,14 @@ function evaluateLogCharFuncAndDerivative(
     return evaluateLogCharFuncAndDerivative(cf1, z, τ) .+ evaluateLogCharFuncAndDerivative(cf2, z, τ)
 end
 
-function computeCumulants(p::DoubleHestonParams{T}, τ::TT) where {T,TT}
-    p = model(cf)
-    return computeCumulants(p.heston1, τ) + computeCumulants(p.heston2, τ)
+#the two variances are independent: the cumulant generating functions add
+computeCumulants(cf::CharFunc{DoubleHestonParams{T},CR}, τ::TT) where {T,CR,TT} = computeCumulants(model(cf), τ)
+computeCumulants(p::DoubleHestonParams{T}, τ::TT) where {T,TT} = computeCumulants(p.heston1, τ) .+ computeCumulants(p.heston2, τ)
+
+#cumulants of the Esscher tilted density, where those of the Heston components are available in closed form
+function tiltedCumulants(p::DoubleHestonParams, α, τ)
+    c1, c2 = tiltedCumulants(p.heston1, α, τ), tiltedCumulants(p.heston2, α, τ)
+    return (c1 === nothing || c2 === nothing) ? nothing : c1 .+ c2
 end
 
 

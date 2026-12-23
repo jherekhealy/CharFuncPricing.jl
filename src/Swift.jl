@@ -1,6 +1,7 @@
 using FFTW, LinearAlgebra
 export SwiftCharFuncPricer, makeSwiftCharFuncPricer, findSwiftScaling
 export TiltedSwiftCharFuncPricer, makeTiltedSwiftCharFuncPricer
+export DualSwiftCharFuncPricer, makeDualSwiftCharFuncPricer
 
 struct SwiftCharFuncPricer{T}
     τ::T
@@ -35,11 +36,19 @@ end
 
 function computeCumulants(cf::EsscherCharFunc, τ::T; n=4, method=:auto) where {T}
     n in (2, 4) || throw(DomainError(n, "n must be 2 or 4"))
-    method in (:auto, :closed, :fft) || throw(ArgumentError("cumulant method must be :auto, :closed, or :fft"))
-    isHalfHeston = cf.alpha == T(0.5) && model(cf.cf) isa HestonParams
-    if method === :closed || (method === :auto && isHalfHeston)
-        isHalfHeston || throw(ArgumentError("the closed cumulant formula is available for Heston at alpha=0.5"))
-        values = hestonHalfTiltCumulants(model(cf.cf), τ)
+    method in (:auto, :closed, :ad, :fft) || throw(ArgumentError("cumulant method must be :auto, :closed, :ad, or :fft"))
+    m = model(cf.cf)
+    isHalfHeston = cf.alpha == T(0.5) && m isa HestonParams
+    if method === :closed || method === :auto
+        values = tiltedCumulants(m, cf.alpha, τ)
+        if values !== nothing
+            return n == 4 ? values : values[1:2]
+        end
+        method === :closed && throw(ArgumentError(string("no closed cumulant formula for ", nameof(typeof(m)), " at alpha=", cf.alpha)))
+    end
+    if method === :ad
+        isHalfHeston || throw(ArgumentError("the :ad cumulant route is available for Heston at alpha=0.5"))
+        values = hestonHalfTiltCumulants(m, τ)
         return n == 4 ? values : values[1:2]
     end
     if method === :fft || (method === :auto && zero(T) < cf.alpha < one(T))
@@ -49,17 +58,18 @@ function computeCumulants(cf::EsscherCharFunc, τ::T; n=4, method=:auto) where {
         # a small Cauchy circle instead; alpha=1 retains the one-sided Taylor path.
         nfft = 16
         radius = min(T(0.1), T(0.2) * min(cf.alpha, one(T) - cf.alpha))
-        samples = Vector{Complex{T}}(undef, nfft)
-        @inbounds for j in 0:nfft-1
-            θ = 2 * T(pi) * j / nfft
-            z = radius * complex(cos(θ), sin(θ))
-            samples[j + 1] = log(evaluateCharFunc(cf, z, τ))
+        samples = [log(evaluateCharFunc(cf, radius * cis(2 * T(pi) * j / nfft), τ)) for j in 0:nfft-1]
+        if eltype(samples) <: Complex{<:Union{Float32,Float64}}
+            fft!(samples)
+            samples ./= nfft
+            coeff = j -> samples[j + 1]
+        else
+            #other number types (e.g. dual numbers when differentiating with respect to the model parameters): direct sums
+            coeff = j -> sum(samples[k + 1] * cis(-2 * T(pi) * j * k / nfft) for k in 0:nfft-1) / nfft
         end
-        fft!(samples)
-        samples ./= nfft
-        values = (imag(samples[2]) / radius,
-            -2 * real(samples[3]) / radius^2,
-            24 * real(samples[5]) / radius^4)
+        values = (imag(coeff(1)) / radius,
+            -2 * real(coeff(2)) / radius^2,
+            24 * real(coeff(4)) / radius^4)
         return n == 4 ? values : values[1:2]
     end
     t = Taylor1(T, n + 1)
@@ -74,6 +84,24 @@ function computeCumulants(cf::EsscherCharFunc, τ::T; n=4, method=:auto) where {
     end
     throw(DomainError(n, "n must be 2 or 4"))
 end
+
+"""
+    tiltedCumulants(model, α, τ)
+
+Cumulants `(K'(α), K''(α), K''''(α))` of the Esscher tilted density in closed form, where `K(s) = log E[e^{sX_τ}]` is the
+cumulant generating function of the log-forward, or `nothing` when the model has no such formula at `α`.
+`α = 0` gives the cumulants of the density itself.
+"""
+tiltedCumulants(m, α, τ) = nothing
+function tiltedCumulants(m::HestonParams, α, τ)
+    iszero(α) && return computeCumulants(m, τ)
+    α == one(α) / 2 || return nothing
+    #dual numbers or other number types: nested derivatives of the explicit log-mgf
+    return m isa HestonParams{Float64} && τ isa Float64 ? hestonHalfTiltCumulantsRobust(m, τ) : hestonHalfTiltCumulants(m, τ)
+end
+tiltedCumulants(m::HestonTSParams{Float64,Float64}, α, τ::Float64) = α == one(α) / 2 ? hestonHalfTiltCumulantsRobust(m, τ) : nothing
+#SVCJ: its log characteristic function is an explicit formula without branch, regular on the real axis of the mgf
+tiltedCumulants(m::SVCJParams, α, τ) = logMgfCumulants(s -> logMgfFromCharFunc(DefaultCharFunc(m), s, τ), α)
 
 @inline swiftCumulants(cf::EsscherCharFunc, τ, method) = computeCumulants(cf, τ; method=method)
 @inline swiftCumulants(cf::CharFunc, τ, method) = computeCumulants(cf, τ)
@@ -96,15 +124,24 @@ end
     return A + v0 * B
 end
 
-function hestonHalfTiltCumulants(p::HestonParams, τ)
-    K(s) = hestonLogMgf(p, s, τ)
-    K1(s) = derivative(K, s)
-    K2(s) = derivative(K1, s)
-    K3(s) = derivative(K2, s)
-    K4(s) = derivative(K3, s)
-    half = one(τ) / 2
-    return (K1(half), K2(half), K4(half))
+hestonHalfTiltCumulants(p::HestonParams, τ) = logMgfCumulants(s -> hestonLogMgf(p, s, τ), one(τ) / 2)
+
+"""
+    logMgfCumulants(K, s)
+
+`(K'(s), K''(s), K''''(s))` of a cumulant generating function `K`, evaluated on the real axis, by nested dual numbers.
+`K` must be an explicit formula, regular at `s`: no branch on the value of its argument, no removable singularity.
+"""
+function logMgfCumulants(K, s)
+    K1(x) = derivative(K, x)
+    K2(x) = derivative(K1, x)
+    K3(x) = derivative(K2, x)
+    K4(x) = derivative(K3, x)
+    return (K1(s), K2(s), K4(s))
 end
+
+#log E[e^{sX}] = log φ(-is), real for real s in the strip of the moment generating function
+logMgfFromCharFunc(cf::CharFunc, s, τ) = real(evaluateLogCharFunc(cf, -oneim(cf) * s, τ))
 
 """SWIFT representation priced with an Esscher tilted, covered-call payoff."""
 struct TiltedSwiftCharFuncPricer{T,P,N,B}
@@ -180,6 +217,104 @@ function priceEuropean(p::TiltedSwiftCharFuncPricer{T}, isCalls::AbstractVector{
         prices[i] = priceEuropean(p, isCalls[i], T(strikes[i]), forward, τ, discountDf; J=J)
     end
     return prices
+end
+
+"""
+SWIFT with the sums over the wavelets and over the frequencies swapped (Equation (32) of Ortiz-Gracia and Oosterlee,
+2016): the transform of the projected density, `Ĉ_j = Σ_k c_{m,k} e^{-iω_j k}`, does not depend on the strike, and is
+computed at the setup by one FFT of length 2J. Each strike then costs J complex multiplications on the mid-point
+frequencies of the payoff coefficients (`blockTrigSum`), instead of an FFT of length 2J and J exponentials.
+The prices are those of the base pricer, up to rounding. Strikes with |log(K/F)| ≥ c use the base pricer.
+"""
+struct DualSwiftCharFuncPricer{T,P}
+    base::P
+    h::T                      #u_j = (j - 1/2) h
+    dc::Vector{Complex{T}}    #strike-dependent coefficients, times Ĉ_j
+    sa::T                     #strike-independent part
+    sb::T                     #part proportional to K/F
+end
+
+function swiftDensityTransform(p::SwiftCharFuncPricer{T}, J::Int) where {T}
+    N = 2J
+    κ = p.k1
+    2κ <= N || throw(DomainError(κ, "more wavelets than frequencies"))
+    a = zeros(Complex{T}, N)
+    @inbounds for k in 1:κ
+        a[k+1] = p.cl[k] * cis(-T(pi) * k / N)
+    end
+    @inbounds for k in -κ+1:-1
+        a[N+k+1] = p.cl[2κ+k] * cis(-T(pi) * k / N)
+    end
+    a[1] = p.cl[2κ]
+    fft!(a)
+    return a[1:J] #Ĉ_j for ω_j = (j - 1/2)π/J
+end
+
+function makeDualSwiftCharFuncPricer(tp::TiltedSwiftCharFuncPricer{T}) where {T}
+    p = tp.pricer
+    J = p.j
+    C = swiftDensityTransform(p, J)
+    α, c = tp.alpha, p.c
+    h = T(pi) * 2^p.m / J
+    dc = similar(C)
+    sa, sb = zero(T), zero(T)
+    @inbounds for j in 1:J
+        u = (j - T(0.5)) * h
+        z1, z2 = (one(T) - α) + im * u, -α + im * u
+        dc[j] = C[j] * (1 / z1 - 1 / z2)
+        sa += real(C[j] * (-exp(-z1 * c) / z1))
+        sb += real(C[j] * (exp(z2 * c) / z2))
+    end
+    return DualSwiftCharFuncPricer(tp, h, dc, sa, sb)
+end
+
+function makeDualSwiftCharFuncPricer(p::SwiftCharFuncPricer{T}) where {T}
+    J = p.j
+    C = swiftDensityTransform(p, J)
+    a = -p.c
+    h = T(pi) * 2^p.m / J
+    dc = similar(C)
+    sa, sb = zero(T), zero(T)
+    @inbounds for j in 1:J
+        u = (j - T(0.5)) * h
+        #payoff transform of the put on [a, x] (VietaPayoffCalculator): -i[e^x e^{iux} D - e^x e^{iua}/u + e^a e^{iua}(u+i)/(u²+1)]
+        dc[j] = C[j] * (-im) * (1 / u - (u + im) / (u^2 + one(T)))
+        sb += real(C[j] * im * cis(u * a) / u)
+        sa += real(C[j] * (-im) * exp(a) * cis(u * a) * (u + im) / (u^2 + one(T)))
+    end
+    return DualSwiftCharFuncPricer(p, h, dc, sa, sb)
+end
+
+#Re Σ_j e^{iu_j x} dc_j with u_j = (j - 1/2) h
+dualSwiftSum(dc::AbstractVector, h, x) = blockTrigSum(dc, eachindex(dc), h * x / 2, h * x)
+
+function priceEuropean(p::DualSwiftCharFuncPricer{T,<:TiltedSwiftCharFuncPricer}, isCall::Bool, strike::T,
+        forward::T, τ::T, discountDf::T) where {T}
+    tp = p.base
+    base = tp.pricer
+    τ == base.τ || throw(DomainError(τ, "maturity is different from pricer maturity $(base.τ)"))
+    x = log(strike / forward)
+    abs(x) >= base.c && return priceEuropean(tp, isCall, strike, forward, τ, discountDf)
+    J = length(p.dc)
+    sum = exp((one(T) - tp.alpha) * x) * dualSwiftSum(p.dc, p.h, x) + p.sa + (strike / forward) * p.sb
+    expectation = 2^(base.m / 2) * sum / J
+    capRatio = real(tp.normalizer * expectation)
+    call = discountDf * forward * (one(T) - capRatio)
+    put = discountDf * (strike - forward * capRatio)
+    return isCall ? call : put
+end
+
+function priceEuropean(p::DualSwiftCharFuncPricer{T,<:SwiftCharFuncPricer}, isCall::Bool, strike::T,
+        forward::T, τ::T, discountDf::T) where {T}
+    base = p.base
+    τ == base.τ || throw(DomainError(τ, "maturity is different from pricer maturity $(base.τ)"))
+    x = log(strike / forward)
+    abs(x) >= base.c && return priceEuropean(base, isCall, strike, forward, τ, discountDf)
+    J = length(p.dc)
+    ex = strike / forward
+    sum = ex * dualSwiftSum(p.dc, p.h, x) + ex * p.sb + p.sa
+    pricePut = discountDf * forward * sum / J * 2^(base.m / 2)
+    return isCall ? pricePut + discountDf * (forward - strike) : pricePut
 end
 
 asymptoticLogOrder(model::Union{HestonParams{T},SchobelZhuParams{T},SVCJParams{T}}) where {T} = one(T)
