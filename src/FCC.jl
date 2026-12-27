@@ -197,9 +197,7 @@ function priceEuropean(
     τ::T,
     discountDf::T,
 ) where {T,CR,VC,PI}
-    if τ != p.τ
-        throw(DomainError(τ, string("maturity is different from pricer maturity ", p.τ)))
-    end
+    checkMaturity(p, τ)
     ω = log(strike / forward)
     R = typeof(real(zero(CR)))
     M = zeros(Complex{R}, maximum(length, p.coeffs))

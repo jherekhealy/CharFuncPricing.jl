@@ -112,9 +112,7 @@ function priceEuropean(
     τ::T,
     discountDf::T,
 ) where {T,V}
-    if τ != p.τ
-        throw(DomainError(τ, string("maturity is different from pricer maturity ", p.τ)))
-    end
+    checkMaturity(p, τ)
     #intervals are not equals anymore! => cubic hermite spline f, fp.
     #for now, double the points, note: need to transform f and f' back as well.
     freq = V(log(strike / forward)) #-k

@@ -1,5 +1,4 @@
 export CGMYParams, evaluateCharFunc, evaluateLogCharFunc, computeCumulants
-import SpecialFunctions: gamma
 struct CGMYParams{T}
     C::T
     G::T

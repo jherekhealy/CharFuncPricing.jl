@@ -151,6 +151,8 @@ function computeControlVariance(
 	return 2phid0 / τ
 end
 
+normcdf(z::T) where {T} = erfc(-z / sqrt(T(2))) / 2
+
 function blackScholes(isCall::Bool, strike, forward, variance, discountDf)
 	sign = if isCall
 		1

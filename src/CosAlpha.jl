@@ -39,8 +39,7 @@ function makeCosAlphaCharFuncPricer(cf::CharFunc{MAINT,CR}, τ::T, m::Int,
     0 <= α <= 1 || throw(DomainError(α, "the Esscher tilt must lie in [0, 1]"))
     tilted = EsscherCharFunc(cf, α, τ)
     c1, c2, c4 = computeCumulants(tilted, τ; method=cumulantMethod)
-    c2 = abs(c2) + sqrt(abs(c4))
-    radius = T(l) * sqrt(c2)
+    radius = T(l) * cumulantWidth(c2, c4)
     a = c1 - radius
     b = c1 + radius
     return makeCosAlphaCharFuncPricer(cf, τ, m, a, b, α)
@@ -138,7 +137,7 @@ function makeAdaptiveCosAlphaCharFuncPricer(cf::CharFunc{MAINT,CR}, τ::T;
     maxM >= 32 || throw(DomainError(maxM, "maxM must be at least 32"))
     tilted = EsscherCharFunc(cf, α, τ)
     c1, c2, c4 = computeCumulants(tilted, τ; method=cumulantMethod)
-    width = T(L) * sqrt(abs(c2) + sqrt(abs(c4)))
+    width = T(L) * cumulantWidth(c2, c4)
     width > zero(T) || throw(DomainError(width, "the adaptive COS interval has zero width"))
     m = adaptiveCosTermCount(cf, tilted, τ, α, tol, relStrike, width, maxM, strict, rule)
     return makeCosAlphaCharFuncPricer(cf, τ, m, c1-width, c1+width, α)
@@ -182,7 +181,7 @@ adaptiveDecayRate(params, τ) = cinf(params, τ)
 
 function priceEuropean(p::CosAlphaCharFuncPricer{T}, isCall::Bool, strike::Real,
         forward::Real, τ::Real, discountDf::Real) where {T}
-    τ == p.τ || throw(DomainError(τ, "maturity is different from pricer maturity $(p.τ)"))
+    checkMaturity(p, τ)
     a, b, α = p.a, p.b, p.α
     cut = log(strike / forward)
     lo1, hi1 = a, min(b, cut)

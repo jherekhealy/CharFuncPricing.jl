@@ -1,7 +1,3 @@
-import Roots: find_zero, A42
-import Optim: optimize, Brent, minimizer
-import DoubleExponentialFormulas: quadde, quaddeo
-
 export ALCharFuncPricer, TanhSinhQuadrature, ModlobQuadrature, DEQuadrature
 
 abstract type ALQuadrature{T} end

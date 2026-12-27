@@ -4,7 +4,6 @@ struct CosLiptonCharFuncPricer{T}
     τ::T
     a::T
     b::T
-    uk::Vector{T}
     phi::Vector{Complex{T}}
     pi::T
 end
@@ -16,16 +15,11 @@ function makeCosLiptonCharFuncPricer(
     m::Int,
     l::Int,
 ) where {T,CR,MAINT}
-    c1, c2, c4 = computeCumulants(cf, τ)
-    c2 = c2 + sqrt(abs(c4))
-    a = c1 - l * sqrt(abs(c2))
-    b = c1 + l * sqrt(abs(c2))
-    # println("a ",a," b ",b)
+    a, b = cumulantRange(cf, τ, l)
     piHigh = const_pi(cf)
     z = @. (0:m) * piHigh / (b - a)
     phiz = map(z -> evaluateCharFunc(cf, z-0.5im, τ), z)
-    uk = Vector{typeof(piHigh)}(undef, m)
-    return CosLiptonCharFuncPricer{T}(τ, a, b, uk, phiz, piHigh)
+    return CosLiptonCharFuncPricer{T}(τ, a, b, phiz, piHigh)
 end
 
 
@@ -38,9 +32,7 @@ function priceEuropean(
     τ::T,
     discountDf::T,
 ) where {T}
-    if τ != p.τ
-        throw(DomainError(τ, string("maturity is different from pricer maturity ", p.τ)))
-    end
+    checkMaturity(p, τ)
     local pricePut
     x = log(forward / strike)
     if x >= -p.a && x >= p.b
@@ -48,7 +40,6 @@ function priceEuropean(
     elseif x <= p.a || x <= -p.b
         pricePut = discountDf * (strike - forward)
     else
-        uk = p.uk
         a = p.a
         b = p.b
         cha = cosh(a/2)
@@ -57,11 +48,9 @@ function priceEuropean(
         end
         piHigh = p.pi        
         uk0 = (cha-1)*4
-        # uk0 = exp(a)-1-a
-        # uk0 =  (exp(b) -1)-b
         sumPut = uk0/2*real(p.phi[1])*2 / (b - a)
 
-        @inbounds for i = 1:length(uk)
+        @inbounds for i = 1:length(p.phi)-1
             z = i * piHigh / (b - a)
             kPid = ( a) * z
             ck = cos(kPid)
@@ -69,20 +58,11 @@ function priceEuropean(
             if isCall && i % 2 == 1
                 sign = -1
             end
-            uk[i] = (cha*sign - ck) / (0.25 + z^2)
-            # sk,ck = sincos(kPid)
-            # uk[i] = (exp(a)+z*sk-ck)/(1+z*z)-sk/z
-            
-            # uk[i] = (exp(b)*(-1)^i -ck +z*sk)/(1+z*z)-sk/z
+            uk = (cha*sign - ck) / (0.25 + z^2)
             phi = real(p.phi[i+1]) * cos(-z * (a-x)) - imag(p.phi[i+1]) * sin(-z * (a-x))
-            sumPut += phi * uk[i]*2 / (b - a)
+            sumPut += phi * uk*2 / (b - a)
         end
-        # sumPut *= 
         pricePut = discountDf  * sqrt(forward* strike) * sumPut
-        # pricePut = discountDf  *  strike * sumPut
     end
-    # if isCall
-    #     return pricePut + discountDf * (forward - strike)
-    # end
     return pricePut
 end

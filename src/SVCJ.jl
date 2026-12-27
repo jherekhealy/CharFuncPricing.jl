@@ -114,7 +114,6 @@ function evaluateLogCharFunc(p::CharFunc{SVCJParams{TT},CR}, z::CT, T::TTIME) wh
     return psi(1im*z,V0,0,T)
 end
 
-import DoubleExponentialFormulas: quadde
 
 #Direct implementation of Duffie pricing formulae FIXME remove duplicate code
 function priceVanillaDuffie(cf::CharFunc{SVCJParams{TT},CR}, S0, K, T; r=0.0) where {TT,CR}

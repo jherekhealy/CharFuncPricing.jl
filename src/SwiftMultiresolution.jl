@@ -323,7 +323,7 @@ end
 
 function priceEuropean(p::MultiresolutionSwiftCharFuncPricer{T}, isCall::Bool, strike::Real,
         forward::Real, τ::Real, discountDf::Real) where {T}
-    τ == p.τ || throw(DomainError(τ, "maturity is different from pricer maturity $(p.τ)"))
+    checkMaturity(p, τ)
     x = log(strike / forward)
     ratio = strike / forward
     ex = exp((1 - p.α) * x)

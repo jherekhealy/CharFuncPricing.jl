@@ -2,8 +2,6 @@
 # Gauss-Laguerre quadrature on the JY, Lewis, and Attari contours.
 # The default (:joshi) retains the original u-i formulation.
 
-using FastGaussQuadrature
-import ForwardDiff: derivative
 export JoshiYangCharFuncPricer
 
 abstract type AbstractJYContour end
@@ -137,15 +135,11 @@ makeCVCharFunc(cf::CharFunc{MAINT, CR}, blackVariance::T) where {MAINT, CR, T} =
 
 
 
-function checkJYMaturity(p, τ)
-    τ == p.τ || throw(DomainError(τ, string("maturity is different from pricer maturity ", p.τ)))
-end
-
 function priceEuropean(
     p::JoshiYangCharFuncPricer{T, CR, JoshiContour, Q},
     isCall::Bool, strike::T, forward::T, τ::T, discountDf::T,
 ) where {T, CR, Q}
-    checkJYMaturity(p, τ)
+    checkMaturity(p, τ)
     freq = log(forward / strike)
     integral = sum([wi * real(phii * exp(xi * freq * 1im)) for (phii, xi, wi) in zip(p.phi, p.x, p.w)])
     correction = -discountDf / p.pi * integral * forward
@@ -160,7 +154,7 @@ function priceEuropean(
     p::JoshiYangCharFuncPricer{T, CR, LewisContour, Q},
     isCall::Bool, strike::T, forward::T, τ::T, discountDf::T,
 ) where {T, CR, Q}
-    checkJYMaturity(p, τ)
+    checkMaturity(p, τ)
     freq = log(strike / forward)
     integral = sum([wi * real(phii * exp(-xi * freq * 1im)) for (phii, xi, wi) in zip(p.phi, p.x, p.w)])
     correction = -discountDf * sqrt(strike * forward) / p.pi * integral
@@ -171,7 +165,7 @@ function priceEuropean(
     p::JoshiYangCharFuncPricer{T, CR, AttariContour, Q},
     isCall::Bool, strike::T, forward::T, τ::T, discountDf::T,
 ) where {T, CR, Q}
-    checkJYMaturity(p, τ)
+    checkMaturity(p, τ)
     logMoneyness = log(strike / forward)
     integral = zero(Q)
     @inbounds for (phii, xi, wi) in zip(p.phi, p.x, p.w)

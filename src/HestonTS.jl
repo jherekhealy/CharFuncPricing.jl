@@ -1,4 +1,3 @@
-import StatsBase:mean
 export HestonTSParams
 
 struct HestonTSParams{T, TTime}

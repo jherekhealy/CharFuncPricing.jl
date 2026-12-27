@@ -1,5 +1,3 @@
-import Nemo
-import Nemo: acb, arb, AcbField,  onei
 export NemoCharFunc
 #support for Nemo
 

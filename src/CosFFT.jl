@@ -1,4 +1,3 @@
-using NFFT
 export CosFFTCharFuncPricer, priceEuropean
 
 struct CosFFTCharFuncPricer{MAINT,CR,T,CF<:CharFunc{MAINT,CR}}
@@ -15,13 +14,8 @@ function CosFFTCharFuncPricer(
     m::Int,
     l::Int
 ) where {T,CR,MAINT}
-    c1, c2, c4 = computeCumulants(cf, τ)
-    #println("c1 ",c1," c2 ",c2," c4 ",c4)
-    c2 = abs(c2) + sqrt(abs(c4))
-    a = c1 - l * sqrt(abs(c2))
-    b = c1 + l * sqrt(abs(c2))
+    a, b = cumulantRange(cf, τ, l)
     piHigh = const_pi(cf)
-    # println("a ",a," b ",b)   
     return CosFFTCharFuncPricer(cf, τ, Vector{typeof(piHigh)}(undef, m), a, b)
 end
 
@@ -37,9 +31,7 @@ function priceEuropean(
     useNFFT::Bool=true,
     reltol=1e-9
 ) where {MAINT,CR,T}
-    if τ != p.τ
-        throw(DomainError(τ, string("maturity is different from pricer maturity ", p.τ)))
-    end
+    checkMaturity(p, τ)
     piHigh = const_pi(p.cf)
     ea = exp(p.a)
     m = length(p.uk)

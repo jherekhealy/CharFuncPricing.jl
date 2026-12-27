@@ -1,18 +1,16 @@
 export CosCharFuncPricer, makeCosCharFuncPricer, priceEuropean, priceDigital
 
-struct CosCharFuncPricer{T,A,B,U,P,PI}
+struct CosCharFuncPricer{T,A,B,P,PI}
     τ::T
     a::A
     b::B
-    uk::Array{U,1}
     phi::Array{P,1}
     pi::PI
 end
+#former constructor with a workspace, which is not needed anymore
+@deprecate CosCharFuncPricer(τ, a, b, uk::AbstractVector, phi::AbstractVector, piHigh) CosCharFuncPricer(τ, a, b, phi, piHigh) false
 
-#Gero Junike
-using TaylorSeries
-using ForwardDiff
-using FastGaussQuadrature
+#Truncation range and number of terms from the rules of Junike (2024)
 function makeCosCharFuncPricer(
     cf::CharFunc{MAINT,CR},
     τ::T;
@@ -48,19 +46,15 @@ function computeM(
         m = ceil(Int, lW / Float64(ForwardDiff.value(c0)) / Base.pi * Float64(ForwardDiff.value(2l)))
         max(64, m)
     else
-        # deResult = quadde(integrand, -Inf, Inf) #slow, gausshermite on 32 point does not work 
         al = ALTransformation()
         integrandT = function (z)
             integrand(transform(al, z)) * transformDerivative(al, z)
         end
-        #println(integrandT(inverseTransform(al,1.0)))
         x, w = gausslegendre(nPoints) #note: quadde on integrand does not work!
-        f = u -> integrandT(u)
-        boundDeriv = 2 * dot(w, f.(x))
+        boundDeriv = 2 * dot(w, integrandT.(x))
         # z = @. (1:1024) * pi / 2l #if we want to reuse phi of cos method, unclear what N should be (circular problem), here 1024 is not enough
         # phiz = map(z -> evaluateCharFunc(cf, z, τ), z)
         # boundDeriv = 2*(z[2]-z[1])*sum(@.(abs(phiz .* exp(-1im*mu*z))*abs(z)^(s + 1)))/(2*pi)
-        #println("mu ",mu,"phi4 ",phi4, " mu_n ",mu_n, " l ",l," res ",boundDeriv)
         tmp = 2^(s + 5 / 2) * boundDeriv * l^(s + 2) * 12 * relStrike
         ceil(Int, ForwardDiff.value((tmp / (s * pi^(s + 1) * tol))^(1 / s))) #Number of terms, Junike (2024, Sec. 6.1) 
     end
@@ -94,18 +88,8 @@ CosCharFuncPricer(cf::CharFunc, τ, m::Int, a, b) = makeCosCharFuncPricer(cf, τ
 CosCharFuncPricer(cf::CharFunc, τ; kwargs...) = makeCosCharFuncPricer(cf, τ; kwargs...)
 
 #using cumulants rule
-function makeCosCharFuncPricer(
-    cf::CharFunc{MAINT,CR},
-    τ::T,
-    m::Int,
-    l::Int
-) where {T,CR,MAINT}
-    c1, c2, c4 = computeCumulants(cf, τ)
-    #println("c1 ",c1," c2 ",c2," c4 ",c4)
-    c2 = abs(c2) + sqrt(abs(c4))
-    a = c1 - l * sqrt(abs(c2))
-    b = c1 + l * sqrt(abs(c2))
-    # println("a ",a," b ",b)   
+function makeCosCharFuncPricer(cf::CharFunc, τ, m::Int, l::Int)
+    a, b = cumulantRange(cf, τ, l)
     return makeCosCharFuncPricer(cf, τ, m, a, b)
 end
 
@@ -113,65 +97,42 @@ struct CosCVCharFuncPricer{COSPRICER,T}
     pricer::COSPRICER
     blackVariance::T
 end
-#using cumulants rule
-function makeCosCVCharFuncPricer(
-    cf::CharFunc{MAINT,CR},
-    τ::T,
-    m::Int,
-    l::Int
-) where {T,CR,MAINT}
-    blackVariance = abs(computeControlVariance(cf, τ, AttariControlVariance()))
-    phicv = makeCVCharFunc(cf, blackVariance)
 
-    c1, c2, c4 = computeCumulants(phicv, τ)
-    c2 = c2 + sqrt(abs(c4))
-    a = c1 - l * sqrt(abs(c2))
-    b = c1 + l * sqrt(abs(c2))
-    # println("a ",a," b ",b)   
-    cosPricer = makeCosCharFuncPricer(phicv, τ, m, a, b)
-    return CosCVCharFuncPricer(cosPricer, blackVariance)
+#using cumulants rule, on the difference with the Black characteristic function
+function makeCosCVCharFuncPricer(cf::CharFunc, τ, m::Int, l::Int)
+    blackVariance = abs(computeControlVariance(cf, τ, AttariControlVariance()))
+    return CosCVCharFuncPricer(makeCosCharFuncPricer(makeCVCharFunc(cf, blackVariance), τ, m, l), blackVariance)
 end
 
 #On interval [a,b]
-function makeCosCharFuncPricer(
-    cf::CharFunc{MAINT,CR},
-    τ::T,
-    m::Int,
-    a::TX,
-    b::TX
-) where {T,CR,MAINT,TX}
-    p = model(cf)
+function makeCosCharFuncPricer(cf::CharFunc, τ, m::Int, a::TX, b::TX) where {TX}
     piHigh = const_pi(cf)
     z = @. (0:m) * piHigh / (b - a)
     phiz = map(z -> evaluateCharFunc(cf, z, τ), z)
     phi = @. real(phiz) * cos(-z * a) - imag(phiz) * sin(-z * a)
-    uk = Vector{typeof(piHigh)}(undef, m)
-    return CosCharFuncPricer(τ, a, b, uk, phi, piHigh)
+    return CosCharFuncPricer(τ, a, b, phi, piHigh)
 end
 
-
-function makeCosCharFuncPricer(
-    cf::CharFunc{MAINT,CR},
-    τ::T,
-    l::Int;
-    tol::T=1e-8,
-) where {T,CR,MAINT}
-    c1, c2, c4 = computeCumulants(cf, τ)
-    c2 = c2 + sqrt(abs(c4))
-    a = c1 - l * sqrt(abs(c2))
-    b = c1 + l * sqrt(abs(c2))
+#Range from the cumulants rule, and number of terms from the asymptotic decay of the characteristic function
+function makeCosCharFuncPricer(cf::CharFunc, τ::T, l::Int; tol::T=1e-8) where {T}
+    a, b = cumulantRange(cf, τ, l)
     c0 = cinf(model(cf), τ)
-    lWinv = Float64(ForwardDiff.value(2 * c0 / (tol * (b - a))))
-    lW = lambertW(lWinv)
+    lW = lambertW(Float64(ForwardDiff.value(2 * c0 / (tol * (b - a)))))
     m = ceil(Int, lW / Float64(ForwardDiff.value(c0)) / Base.pi * Float64(ForwardDiff.value(b - a)))
-    m = max(32, m)
-    # println("a ",a," b ",b, " m ",m, " lwi ",lWinv, " c0 ",c0)
-    piHigh = const_pi(cf)
-    z = @. (0:m) * piHigh / (b - a)
-    phiz = map(z -> evaluateCharFunc(cf, z, τ), z)
-    phi = @. real(phiz) * cos(-z * a) - imag(phiz) * sin(-z * a)
-    uk = Vector{typeof(piHigh)}(undef, m)
-    return CosCharFuncPricer(τ, a, b, uk, phi, piHigh)
+    return makeCosCharFuncPricer(cf, τ, max(32, m), a, b)
+end
+
+#Sum of the cosine series, given the payoff coefficients: coeff0 for the first term, and coefficient(z, sin((k-a)z), cos((k-a)z)) for the
+#frequency z, where k is the logarithm of the strike.
+@inline function cosSeries(coefficient, p::CosCharFuncPricer, logStrike, coeff0)
+    a, b = p.a, p.b
+    sum = coeff0 * 2 / (b - a) / 2 * p.phi[1]
+    @inbounds for i = 1:length(p.phi)-1
+        z = i * p.pi / (b - a)
+        sk, ck = sincos((logStrike - a) * z)
+        sum += p.phi[i+1] * (coefficient(z, sk, ck) * 2 / (b - a))
+    end
+    return sum
 end
 
 #we adopt here the alternative formula of LeFloch "More Robust Pricing of European Options Based on Fourier Cosine Series Expansions"
@@ -183,9 +144,7 @@ function priceEuropean(
     τ::T,
     discountDf::TX,
 ) where {T,TX}
-    if τ != p.τ
-        throw(DomainError(τ, string("maturity is different from pricer maturity ", p.τ)))
-    end
+    checkMaturity(p, τ)
     local pricePut
     x = log(forward / strike)
     if x >= -p.a && x >= p.b
@@ -193,31 +152,17 @@ function priceEuropean(
     elseif x <= p.a || x <= -p.b
         pricePut = discountDf * (strike - forward)
     else
-        uk = p.uk
         a = p.a
-        b = p.b
         ea = exp(a)
-        f = forward
-        piHigh = p.pi
-        logStrike = log(strike / f)
-        estrike = strike / f
-        coeff = (-(estrike - ea) + estrike * (logStrike - a)) * 2 / (b - a)
-        uk0 = coeff
-
-        @inbounds for i = eachindex(uk)
-            z = i * piHigh / (b - a)
-            kPid = (logStrike - a) * z
-            sk, ck = sincos(kPid)
+        estrike = strike / forward
+        logStrike = log(estrike)
+        coeff0 = -(estrike - ea) + estrike * (logStrike - a)
+        sumPut = cosSeries(p, logStrike, coeff0) do z, sk, ck
             chi = (ck * estrike - 1 * ea + z * (sk * estrike)) / (1 + z^2)
             psi = sk / z
-            coeff = (-chi + estrike * psi) * 2 / (b - a)
-            uk[i] = coeff
+            -chi + estrike * psi
         end
-        sumPut = uk0 / 2 * p.phi[1]
-        @inbounds for k = eachindex(uk)
-            sumPut += p.phi[k+1] * p.uk[k]
-        end
-        pricePut = discountDf * f * sumPut
+        pricePut = discountDf * forward * sumPut
     end
     if isCall
         return pricePut + discountDf * (forward - strike)
@@ -247,9 +192,7 @@ function priceDigital(
     τ::T,
     discountDf::T,
 ) where {T}
-    if τ != p.τ
-        throw(DomainError(τ, string("maturity is different from pricer maturity ", p.τ)))
-    end
+    checkMaturity(p, τ)
     local pricePut
     x = log(forward / strike)
     if x >= -p.a && x >= p.b
@@ -257,36 +200,11 @@ function priceDigital(
     elseif x <= p.a || x <= -p.b
         pricePut = discountDf
     else
-        uk = p.uk
-        a = p.a
-        b = p.b
-        ea = exp(a)
-        f = forward
-        piHigh = p.pi
-        logStrike = log(strike / f)
-        estrike = strike / f
-        coeff = (logStrike - a) * 2 / (b - a)
-        uk0 = coeff
-
-        @inbounds for i = eachindex(uk)
-            z = i * piHigh / (b - a)
-            kPid = (logStrike - a) * z
-            sk = sin(kPid)
-            psi = sk / z
-            coeff = psi * 2 / (b - a)
-            uk[i] = coeff
-        end
-        sumPut = uk0 / 2 * p.phi[1]
-        @inbounds for k = eachindex(uk)
-            sumPut += p.phi[k+1] * p.uk[k]
-        end
-        pricePut = discountDf * sumPut
+        logStrike = log(strike / forward)
+        pricePut = discountDf * cosSeries((z, sk, ck) -> sk / z, p, logStrike, logStrike - p.a)
     end
     if isCall
         return -pricePut + discountDf
     end
     return pricePut
 end
-
-
-

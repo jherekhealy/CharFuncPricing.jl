@@ -1,4 +1,14 @@
 module CharFuncPricing
+
+using LinearAlgebra, SpecialFunctions, FFTW, NFFT, ForwardDiff, TaylorSeries, FastGaussQuadrature
+import DoubleExponentialFormulas: quadde, quaddeo
+import ForwardDiff: derivative
+import Nemo
+import Nemo: acb, arb, AcbField, onei
+import Optim: optimize, Brent, minimizer
+import Roots: find_zero, A42
+import StatsBase: mean
+
 export DefaultCharFunc, CharFunc
 
 abstract type CharFunc{MT,CR} end
@@ -17,11 +27,14 @@ Base.broadcastable(cf::CharFunc) = Ref(cf)
 @inline const_pi(cf::CharFunc{MT,Complex{T}}) where {MT,T} = T(pi)
 @inline const_pi(cf::CharFunc{MT,Complex}) where {MT} = Float64(pi)
 
-
+#The characteristic function is evaluated for the maturity of the pricer, when the pricer is created.
+#Not written with ==, which is false for equal Nemo intervals.
+checkMaturity(pricer, τ) = τ != pricer.τ && throw(DomainError(τ, "maturity is different from pricer maturity $(pricer.τ)"))
 
 include("lambertw.jl")
 include("CVCharFunc.jl")
 include("Heston.jl")
+include("HestonFourthDerivative.jl")
 include("HestonTS.jl")
 include("HestonHalfTilt.jl")
 include("DoubleHeston.jl")
@@ -37,6 +50,7 @@ include("Merton.jl")
 include("JumpDiffusion.jl")
 include("RoughHeston.jl")
 include("Cumulants.jl")
+include("Esscher.jl")
 include("BlockTrigSum.jl")
 include("Cos.jl")
 include("CosFFT.jl")

@@ -1,4 +1,3 @@
-import StatsBase: mean
 export SchobelZhuTSParams
 
 struct SchobelZhuTSParams{T,TTime}

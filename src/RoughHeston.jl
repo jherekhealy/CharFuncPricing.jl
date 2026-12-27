@@ -1,6 +1,3 @@
-import SpecialFunctions: gamma
-import FFTW: idct
-
 export RoughHestonParams, PadeCharFunc, AdamsCharFunc, RoughHestonCVCharFunc, FejerQuadrature
 
 struct RoughHestonParams{T}

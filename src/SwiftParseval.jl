@@ -31,9 +31,7 @@ Base.length(p::SwiftParsevalCharFuncPricer) = length(p.u)
 
 """Interval `c1 ± L sqrt(|c2| + sqrt(|c4|))` from the cumulants of the tilted density."""
 function swiftParsevalInterval(tilted, τ, L; cumulantMethod=:auto)
-    c1, c2, c4 = computeCumulants(tilted, τ; method=cumulantMethod)
-    width = L * sqrt(abs(c2) + sqrt(abs(c4)))
-    return c1 - width, c1 + width
+    return cumulantRange(tilted, τ, L; method=cumulantMethod)
 end
 
 """
@@ -126,7 +124,7 @@ swiftParsevalStrikeSum(p::SwiftParsevalCharFuncPricer, k) = isempty(p.u) ? zero(
 
 function priceEuropean(p::SwiftParsevalCharFuncPricer{T}, isCall::Bool, strike::Real,
         forward::Real, τ::Real, discountDf::Real) where {T}
-    τ == p.τ || throw(DomainError(τ, "maturity is different from pricer maturity $(p.τ)"))
+    checkMaturity(p, τ)
     a, b, α = p.a, p.b, p.α
     k = log(strike / forward)
     ratio = strike / forward
